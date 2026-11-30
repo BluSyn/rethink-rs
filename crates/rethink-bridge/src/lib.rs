@@ -609,7 +609,7 @@ fn parse_t1_state(v: &serde_json::Value) -> anyhow::Result<Thinq1DeviceState> {
     })
 }
 
-// ── Lifecycle tests (close → reconnect → re-wire) ──────────────────────────
+// Lifecycle tests (close -> reconnect -> re-wire)
 
 #[cfg(test)]
 mod lifecycle_tests {

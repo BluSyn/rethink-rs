@@ -299,7 +299,7 @@ mod tests {
     }
 
 
-    // ── Sign-in result (port of upstream PR #275's tests) ────────────────────
+    // Sign-in result (port of upstream PR #275's tests)
 
     use serde_json::json;
     use std::sync::{Arc, Mutex};

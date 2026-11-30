@@ -73,7 +73,7 @@ pub fn default_config(meta: &Metadata, device_info: Option<Value>) -> DeviceDisc
     }
 }
 
-// ── AABB device ────────────────────────────────────────────────────────────
+// AABB device
 
 pub struct AabbDeviceCore {
     pub id: String,
@@ -191,7 +191,7 @@ impl AabbDeviceCore {
     }
 }
 
-// ── Serialized AABB writes ─────────────────────────────────────────────────
+// Serialized AABB writes
 
 /// How long [`AabbWriteQueue`] waits for the answer to a write.
 pub const WRITE_TIMEOUT: Duration = Duration::from_millis(3000);
@@ -490,7 +490,7 @@ impl WriteQueueShared {
     }
 }
 
-// ── TLV device ─────────────────────────────────────────────────────────────
+// TLV device
 
 pub type ReadXform = Box<dyn Fn(u32) -> Option<PropertyValue> + Send + Sync>;
 pub type WriteXform = Box<dyn Fn(&str) -> Option<PropertyValue> + Send + Sync>;

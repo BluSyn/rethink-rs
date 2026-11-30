@@ -1,12 +1,9 @@
 # Multi-stage Rust build for rethink-cloud.
 #
-# Faster rebuilds (classic layer cache — works without BuildKit/buildx):
-#  1) Copy only Cargo manifests + dummy sources → compile crates.io deps
-#  2) That layer stays cached when only app code/html changes
-#  3) Copy real crates/html → cargo rebuilds workspace packages only
-#
-# Optional BuildKit bonus (if buildx works): set RETHINK_DOCKER_CACHE=1 to use
-# registry/target cache mounts (see comments at the bottom of the build stage).
+# Layer caching (works with classic docker build and BuildKit):
+#  1) Copy Cargo manifests + dummy sources -> compile crates.io dependencies
+#  2) That layer stays cached when only app code or html/ changes
+#  3) Copy real crates/ and html/ -> rebuild workspace packages only
 #
 # time 0.3.x needs rustc >= 1.88; icu_* 2.2 needs >= 1.86.
 
@@ -16,7 +13,7 @@ WORKDIR /app
 ENV CARGO_TERM_COLOR=always \
     CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
 
-# ── Layer A: manifests only (invalidates when deps / crate graph change) ──
+# Layer A: manifests only (invalidates when dependencies or the crate graph change).
 COPY Cargo.toml Cargo.lock ./
 COPY crates/rethink-util/Cargo.toml crates/rethink-util/
 COPY crates/rethink-core/Cargo.toml crates/rethink-core/
@@ -62,7 +59,7 @@ RUN cargo build --release --config 'build.warnings="allow"' \
     && rm -rf target/release/.fingerprint/rethink-* \
               target/release/incremental
 
-# ── Layer B: real sources (invalidates on any code / html change) ──────────
+# Layer B: real sources (invalidates on any code or html/ change).
 COPY crates ./crates
 COPY html ./html
 

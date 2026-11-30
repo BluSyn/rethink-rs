@@ -6,9 +6,6 @@ use anyhow::{Context, Result};
 use openssl::pkey::PKey;
 use openssl::ssl::SslAcceptor;
 use openssl::x509::X509;
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::ServerConfig;
 use std::sync::Arc;
 
 pub use pki::{load_custom_root, load_or_create};
@@ -26,24 +23,6 @@ impl From<Certificate> for Ca {
             cert_pem: c.cert_pem,
         }
     }
-}
-
-/// Build a rustls ServerConfig from the CA PEMs (server = CA for rethink).
-///
-/// Prefer [`device_ssl_acceptor`] for appliance-facing HTTPS/MQTTS — many CLIP
-/// modules (RTK_RTL8711am) only offer legacy CBC-SHA suites that rustls rejects.
-#[allow(dead_code)] // kept for non-device TLS uses / tests
-pub fn server_config(ca: &Ca) -> Result<Arc<ServerConfig>> {
-    let certs: Vec<CertificateDer<'static>> =
-        CertificateDer::pem_slice_iter(ca.cert_pem.as_bytes())
-            .collect::<Result<Vec<_>, _>>()
-            .context("parse cert pem")?;
-    let key = PrivateKeyDer::from_pem_slice(ca.key_pem.as_bytes()).context("parse key pem")?;
-    let config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .context("build server config")?;
-    Ok(Arc::new(config))
 }
 
 /// OpenSSL acceptor matching Node `deviceTlsOptions` (PR #131 / `util/device_tls.ts`):
@@ -128,16 +107,4 @@ pub fn sign_csr(ca: &Ca, csr_pem: &str) -> Result<String> {
         cert_pem: ca.cert_pem.clone(),
     })?;
     pki::sign_device_csr(csr_pem, &issuer)
-}
-
-#[allow(dead_code)] // helper for rustls TLS wiring / tests
-pub fn load_private_key_der(ca: &Ca) -> Result<PrivateKeyDer<'static>> {
-    PrivateKeyDer::from_pem_slice(ca.key_pem.as_bytes()).context("parse private key")
-}
-
-#[allow(dead_code)] // helper for rustls TLS wiring / tests
-pub fn load_cert_der(ca: &Ca) -> Result<Vec<CertificateDer<'static>>> {
-    CertificateDer::pem_slice_iter(ca.cert_pem.as_bytes())
-        .collect::<Result<Vec<_>, _>>()
-        .context("parse cert pem")
 }

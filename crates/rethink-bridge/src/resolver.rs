@@ -628,7 +628,7 @@ mod tests {
     };
     use tokio::net::TcpListener;
 
-    // ── Upstream tests/bridge/resolver.test.ts ─────────────────────────────────
+    // Upstream tests/bridge/resolver.test.ts
 
     #[test]
     fn dns_query_encodes_the_hostname_as_labels_with_type_and_class() {
@@ -725,7 +725,7 @@ mod tests {
         assert!(!Resolver::new(&dns).unwrap().uses_system_resolver());
     }
 
-    // ── The servers themselves, against local stand-ins ────────────────────────
+    // The servers themselves, against local stand-ins
 
     fn lg_records() -> DnsRecords {
         vec![

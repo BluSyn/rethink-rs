@@ -105,7 +105,7 @@ cargo run -p rethink-tools --bin packet-sender -- localhost:1884 <device-uuid> 1
 ## Add a test and submit a PR
 
 - Add a unit test next to the Rust handler under `crates/rethink-devices/src/devices/`, using `MockHaConnection` + `MockThinq2Device`. Run `cargo test --workspace`.
-- Open a pull request — contributions are welcome!
+- Open a pull request on [upstream](https://github.com/anszom/rethink) — new device support belongs there rather than in this fork.
 
 # LLM-assisted workflow
 

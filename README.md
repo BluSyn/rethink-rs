@@ -202,7 +202,7 @@ Research notes in this repo: [`docs/research/`](docs/research/) (start with [`TH
 
 ## Build & run (this snapshot)
 
-Requirements: Rust **1.88+**, OpenSSL CLI (CA / device CSR signing).
+Requirements: Rust **1.88+** and OpenSSL development headers (`libssl-dev` / `openssl-devel`). CA and device CSR signing happen in-process via the OpenSSL library; the `openssl` CLI is not needed at runtime.
 
 ```bash
 cargo build -p rethink-cloud -p rethink-setup -p rethink-bridge -p rethink-tools

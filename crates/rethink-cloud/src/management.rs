@@ -800,7 +800,7 @@ async fn static_file(uri: axum::http::Uri) -> Response {
     StatusCode::NOT_FOUND.into_response()
 }
 
-// ── Reverse-engineering / device detail APIs ───────────────────────────────
+// Reverse-engineering / device detail APIs
 
 async fn api_tlv_catalog() -> Json<Value> {
     let tags: Vec<Value> = KNOWN_TAGS

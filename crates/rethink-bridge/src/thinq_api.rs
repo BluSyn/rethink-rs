@@ -543,7 +543,7 @@ mod tests {
         ));
     }
 
-    // ── modelJSON ────────────────────────────────────────────────────────────
+    // modelJSON
 
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
