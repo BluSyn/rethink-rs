@@ -92,7 +92,7 @@ An alias is the same handler, not a second implementation. Where one alias drops
 | `Y_V8_Y___W.B_2QEUK` | F2WR709S2W | The `Y_V8_Y___W.B32QEUK` handler (power and `run_programme` stay writable); start, pause, Delay End, and the wash-option switches are withdrawn. |
 | `F_V7_Y___W.B_2QEUK`, `F_V8_Y___W.B_2QEUK`, `F_V__Y___W.B_2QEUK`, `F_V7_Y___W.B__QEUK`, `F_V__Y___W.B__QEUK`, `F_V3_Y___W.B_2QEUK` | F4WV508S2E, F4WV709P1E (32-byte F4WV909P2TE), TW4V9RW9W / F4WV9009P2W, F2V5PS0W, WV9-1609B, F82AV35WHS. All aliases of one handler. | Course, spin, temperature, power, start, and pause (plain, long-framed `0xEB`, and enveloped `0x20` status). A 32-byte record also gets remote start and Delay End. |
 | `F_VB_Y___W.B_2QEUK` | F4WV710ATR | The F_V8 record plus detergent and softener doses. Child lock is not exposed. |
-| `F_C__Y___W.A__QEUK`, `F_V7_Y___W.A__QEUK` | F4WV709P1, and WV5-1275W for the alias | 30-byte status, door lock, power, start, and pause. |
+| `F_C__Y___W.A__QEUK`, `F_V7_Y___W.A__QEUK` | F4WV709P1, and WV5-1275W for the alias | 30-byte status (course, options, sleep, door lock), power/start/pause, and staged `F0 26` programme start. |
 | `F_V__Y___W.A__QEUK` | WV9-1409W | Course at its own offset. Start sends one `F0 26` with the settings held in HA. |
 | `G2V7_Y___W.B_2QEUK` | F2NX50S9TKC | Course, temperature, spin, and power, start, and pause. |
 | `VCDWL2QEUK` | F4X7511TWS | Read-only course and status. Power is off only when the status byte is 0. |

@@ -53,6 +53,62 @@ pub const STATES: &[Option<&str>] = &[
     Some("Auto DT Open Pause"),
 ];
 
+pub const COURSE_OPTIONS: &[(u8, &str)] = &[
+    (0x01, "Cotton"),
+    (0x02, "Ease Care"),
+    (0x04, "Eco 40-60"),
+    (0x05, "Duvet"),
+    (0x07, "Mix"),
+    (0x08, "Sports Wear"),
+    (0x09, "Night Wash"),
+    (0x0b, "Gentle Care"),
+    (0x0c, "Quick 14"),
+    (0x0d, "Steam refresh"),
+    (0x0e, "Rinse + Spin"),
+    (0x12, "Drum Clean"),
+    (0x13, "Wash + Dry"),
+    (0x17, "Spin + Drain"),
+    (0x18, "Drying"),
+    (0x1b, "Wool"),
+    (0x20, "Delicate"),
+    (0x22, "Quick 30"),
+    (0x24, "Direct Wear"),
+    (0x2d, "Allergy Care"),
+    (0x2c, "Baby Steam Care"),
+    (0x31, "TurboWash 39"),
+    (0x32, "TurboWash 59"),
+    (0x33, "Baby Clothes"),
+    (0x34, "Children Clothing"),
+    (0x35, "School Uniform"),
+    (0x36, "Swimwear"),
+    (0x37, "Rainy Season Care"),
+    (0x38, "Lightly Soiled Refresh"),
+    (0x39, "Denim"),
+    (0x3a, "Bedding"),
+    (0x3b, "Sweat Stains"),
+    (0x3e, "Single Garments"),
+    (0x40, "Overnight"),
+    (0x42, "Fast Wash + Dry"),
+    (0x45, "Turbo drying"),
+    (0x46, "Drying shirts"),
+    (0x48, "Sanitary"),
+    (0x49, "Small Load"),
+    (0x4a, "Delicate Dresses"),
+    (0x4d, "Cold Wash"),
+    (0x66, "Powder Residue"),
+    (0x6b, "Cuffs + Collars"),
+    (0x6c, "Juice + Food Stains"),
+    (0x6e, "Saving Time"),
+    (0x6f, "Reducing Wrinkles"),
+];
+
+pub fn course_code(name: &str) -> Option<u8> {
+    COURSE_OPTIONS
+        .iter()
+        .find(|(_, label)| *label == name)
+        .map(|(code, _)| *code)
+}
+
 pub fn course_name(code: u32) -> Option<&'static str> {
     match code {
         0x1 => Some("Cotton"),
@@ -134,6 +190,19 @@ pub const SPIN_LABELS: &[&str] = &[
 ];
 
 pub const SOIL_LABELS: &[&str] = &["Not selected", "TurboWash", "Time save", "Normal", "Intensive"];
+
+pub const RINSE_LABELS: &[&str] = &[
+    "Not selected",
+    "Normal",
+    "Rinse+",
+    "Rinse++",
+    "Normal + Hold",
+    "Rinse+ + Hold",
+];
+
+pub fn rinse_name(code: usize) -> Option<&'static str> {
+    RINSE_LABELS.get(code).copied()
+}
 
 pub fn drying_mode(code: u32) -> Option<&'static str> {
     match code {
