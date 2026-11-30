@@ -14,8 +14,10 @@ use serde_json::json;
 use std::sync::Arc;
 
 const STATUS_LENGTH: usize = 12;
-/// 2RES1VE61NFWA (GSX961MCCZ) is the only one of the two models with a Pure N Fresh filter.
+/// 2RES1VE61NFWA (GSX961MCCZ) is the only variant with a Pure N Fresh filter.
 const AIR_FILTER_MODEL: &str = "2RES1VE61NFWA";
+/// 2RES1VE61NFWC (GSL761MCXV) sends 10 A8 <compartment> <0|1> for separate doors.
+const COMPARTMENT_DOOR_MODEL: &str = "2RES1VE61NFWC";
 /// REPLACE, as confirmed on 2RES1VE61NFWA and as used by 2REF11EII__M2.
 const FRESH_AIR_REPLACE: u8 = 4;
 
@@ -73,16 +75,19 @@ pub struct Device {
     core: Arc<AabbDeviceCore>,
     temperature_unit: Mutex<Option<TemperatureUnit>>,
     has_air_filter: bool,
+    has_compartment_doors: bool,
     meta: Metadata,
 }
 
 impl Device {
     pub fn new(ha: Arc<dyn HaConnection>, thinq: Arc<dyn Thinq2Device>, meta: Metadata) -> Arc<Self> {
         let core = AabbDeviceCore::new(ha, thinq.clone());
+        let model_id = thinq.meta().model_id.clone();
         let this = Arc::new(Self {
             core,
             temperature_unit: Mutex::new(None),
-            has_air_filter: thinq.meta().model_id == AIR_FILTER_MODEL,
+            has_air_filter: model_id == AIR_FILTER_MODEL,
+            has_compartment_doors: model_id == COMPARTMENT_DOOR_MODEL,
             meta,
         });
         let t = this.clone();
@@ -122,6 +127,28 @@ impl Device {
                 }),
             );
         }
+        if self.has_compartment_doors {
+            config.components.insert(
+                "fridge_door".into(),
+                json!({
+                    "platform": "binary_sensor",
+                    "device_class": "door",
+                    "unique_id": "$deviceid-fridge_door",
+                    "state_topic": "$this/fridge_door",
+                    "name": "Fridge door",
+                }),
+            );
+            config.components.insert(
+                "freezer_door".into(),
+                json!({
+                    "platform": "binary_sensor",
+                    "device_class": "door",
+                    "unique_id": "$deviceid-freezer_door",
+                    "state_topic": "$this/freezer_door",
+                    "name": "Freezer door",
+                }),
+            );
+        }
         self.core.set_config(config);
     }
 
@@ -132,8 +159,8 @@ impl Device {
             TemperatureUnit::F
         };
         self.set_temperature_unit(unit);
-        self.core
-            .publish_on_off("door", status_at(cur, ST_ANY_DOOR_OPEN) == 1);
+        let any_door_open = status_at(cur, ST_ANY_DOOR_OPEN);
+        self.core.publish_on_off("door", any_door_open == 1);
         self.core.publish_property(
             "fridge_setpoint",
             PropertyValue::Int(
@@ -153,9 +180,27 @@ impl Device {
                 status_at(cur, ST_FRESH_AIR_FILTER) == FRESH_AIR_REPLACE,
             );
         }
+        // An open aggregate cannot identify a side; closed also recovers a missed close event.
+        if self.has_compartment_doors && any_door_open == 0 {
+            self.core.publish_on_off("fridge_door", false);
+            self.core.publish_on_off("freezer_door", false);
+        }
     }
 
     fn process_aabb(&self, buf: &[u8]) {
+        if self.has_compartment_doors && buf.len() == 4 && buf[0] == 0x10 && buf[1] == 0xa8 {
+            let compartment = match buf[2] {
+                1 => Some("fridge_door"),
+                2 => Some("freezer_door"),
+                _ => None,
+            };
+            if let Some(prop) = compartment {
+                if buf[3] == 0 || buf[3] == 1 {
+                    self.core.publish_on_off(prop, buf[3] == 1);
+                }
+            }
+            return;
+        }
         if buf.len() == 2 + STATUS_LENGTH * 2 && buf[0] == 0x10 && buf[1] == 0xec {
             self.process_status(&buf[2 + STATUS_LENGTH..2 + STATUS_LENGTH * 2]);
         }
@@ -473,5 +518,66 @@ mod tests {
         let comps = ha.device(DEVICE_ID).unwrap().config.unwrap().components;
         assert!(!comps.contains_key("fresh_air_filter_replace"));
         assert!(prop(&ha, "fresh_air_filter_replace").is_none());
+    }
+
+    // Real captures from a 2RES1VE61NFWC (LG GSL761MCXV, sw clip_hna_v2.9.244).
+    const GSL761_MODEL_ID: &str = "2RES1VE61NFWC";
+    const GSL761_STATUS: &str = "AA1210EB02040501FF0200000100010093BB";
+    const GSL761_DELTA_DOOR_OPEN: &str =
+        "AA1E10EC02040501FF0200000100010002040501FF02000101000100B6BB";
+    const GSL761_DELTA_DOOR_CLOSE: &str =
+        "AA1E10EC02040501FF0200010100010002040501FF02000001000100B6BB";
+    const GSL761_FRIDGE_DOOR_OPEN: &str = "AA0810A8010139BB";
+    const GSL761_FRIDGE_DOOR_CLOSE: &str = "AA0810A801003EBB";
+    const GSL761_FREEZER_DOOR_OPEN: &str = "AA0810A8020138BB";
+    const GSL761_FREEZER_DOOR_CLOSE: &str = "AA0810A8020039BB";
+
+    #[test]
+    fn gsl761_alias_uses_this_handler_and_reports_separate_doors() {
+        let canonical = crate::t2_factory("2RES1VE600FWC").unwrap();
+        let alias = crate::t2_factory(GSL761_MODEL_ID).unwrap();
+        assert!(std::ptr::fn_addr_eq(canonical, alias));
+
+        let (ha, thinq, _) = make_model(GSL761_MODEL_ID);
+        emit(&thinq, GSL761_STATUS);
+        let comps = ha.device(DEVICE_ID).unwrap().config.unwrap().components;
+        assert_eq!(comps["fridge_setpoint"]["unit_of_measurement"], json!("°C"));
+        assert_eq!(comps["freezer_setpoint"]["unit_of_measurement"], json!("°C"));
+        assert!(!comps.contains_key("fresh_air_filter_replace"));
+        assert!(comps.contains_key("fridge_door"));
+        assert!(comps.contains_key("freezer_door"));
+        assert_eq!(prop(&ha, "fridge_setpoint").as_deref(), Some("4"));
+        assert_eq!(prop(&ha, "freezer_setpoint").as_deref(), Some("-18"));
+        assert_eq!(prop(&ha, "express_freeze").as_deref(), Some("OFF"));
+        assert_eq!(prop(&ha, "door").as_deref(), Some("OFF"));
+
+        emit(&thinq, GSL761_FRIDGE_DOOR_OPEN);
+        emit(&thinq, GSL761_DELTA_DOOR_OPEN);
+        assert_eq!(prop(&ha, "fridge_door").as_deref(), Some("ON"));
+        assert_eq!(prop(&ha, "freezer_door").as_deref(), Some("OFF"));
+        assert_eq!(prop(&ha, "door").as_deref(), Some("ON"));
+
+        emit(&thinq, GSL761_FRIDGE_DOOR_CLOSE);
+        emit(&thinq, GSL761_DELTA_DOOR_CLOSE);
+        assert_eq!(prop(&ha, "fridge_door").as_deref(), Some("OFF"));
+        assert_eq!(prop(&ha, "freezer_door").as_deref(), Some("OFF"));
+        assert_eq!(prop(&ha, "door").as_deref(), Some("OFF"));
+
+        emit(&thinq, GSL761_FREEZER_DOOR_OPEN);
+        emit(&thinq, GSL761_DELTA_DOOR_OPEN);
+        assert_eq!(prop(&ha, "fridge_door").as_deref(), Some("OFF"));
+        assert_eq!(prop(&ha, "freezer_door").as_deref(), Some("ON"));
+        assert_eq!(prop(&ha, "door").as_deref(), Some("ON"));
+
+        emit(&thinq, GSL761_FREEZER_DOOR_CLOSE);
+        assert_eq!(prop(&ha, "freezer_door").as_deref(), Some("OFF"));
+    }
+
+    #[test]
+    fn gsl761_closed_aggregate_door_recovers_missed_10a8_close() {
+        let (ha, thinq, _) = make_model(GSL761_MODEL_ID);
+        emit(&thinq, GSL761_FREEZER_DOOR_OPEN);
+        emit(&thinq, GSL761_DELTA_DOOR_CLOSE);
+        assert_eq!(prop(&ha, "freezer_door").as_deref(), Some("OFF"));
     }
 }

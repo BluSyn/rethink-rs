@@ -48,26 +48,23 @@ const DOWNLOAD_COURSES: &[(u8, &str, &str)] = &[
 
 pub struct Device {
     core: Arc<AabbDeviceCore>,
-    accept_enveloped: bool,
     cotton_plus_0x04: bool,
 }
 
 impl Device {
     pub fn new(ha: Arc<dyn HaConnection>, thinq: Arc<dyn Thinq2Device>, meta: Metadata) -> Arc<Self> {
-        Self::with_options(ha, thinq, meta, false, false)
+        Self::with_options(ha, thinq, meta, false)
     }
 
     pub(crate) fn with_options(
         ha: Arc<dyn HaConnection>,
         thinq: Arc<dyn Thinq2Device>,
         meta: Metadata,
-        accept_enveloped: bool,
         cotton_plus_0x04: bool,
     ) -> Arc<Self> {
         let core = AabbDeviceCore::new(ha, thinq.clone());
         let this = Arc::new(Self {
             core: core.clone(),
-            accept_enveloped,
             cotton_plus_0x04,
         });
 
@@ -95,13 +92,13 @@ impl Device {
     }
 
     fn process_aabb(&self, buf: &[u8]) {
-        if self.accept_enveloped {
-            if let Some(rec) = process_enveloped_status(buf, 0x20, RECORD_LEN) {
-                self.process_status(rec);
-                return;
-            }
-        }
         if let Some(rec) = process_common_status(buf, 0x20, RECORD_LEN) {
+            self.process_status(rec);
+            return;
+        }
+        // F_V__F___W.B_2QEUK (LG V9WD128H2B) and F_V__F___W.B__QEUK (CV9011EC4) send
+        // the same 39-byte record inside the 0x20 0x0a envelope.
+        if let Some(rec) = process_enveloped_status(buf, 0x20, RECORD_LEN) {
             self.process_status(rec);
         }
     }
@@ -456,5 +453,58 @@ mod tests {
         for p in ["course", "error_message", "drying_mode"] {
             assert_eq!(prop(&ha, p).as_deref(), Some("None"), "{p}");
         }
+    }
+
+    // LG V9WD128H2B (F_V__F___W.B_2QEUK, sw 2.11.224): enveloped 39-byte records.
+    const V9_STANDBY: &str = "AAFF200A0060001054000100EC004E000001000000000000000000000000000000000000000000006400000000000000000000000000000001000E000E0C000302020100000001000000000000000064000001000000000000000000006995BB";
+    const V9_WASHING: &str = "AAFF200A0060001088000100EC004E000006000D000E0C00030202010000000142200001010000006400000100000000000000000000000006000C000E0C00030202010000000142200001010000006400000100000000000000000000BC41BB";
+    const V9_RINSING: &str = "AAFF200A006000110C000100EC004E0000070009000E0C000302000100000001420000010600000064000001000022000000000000000000070008000E0C00030200010000000142000001060000006400000100002200000000000000E04CBB";
+    const V9_SPINNING: &str = "AAFF200A0060001187000100EC004E0000080004000E0C000002000000000000420000010700000064000001000025000000000000000000080003000E0C00000200000000000042000001070000006400000100002500000000000000F216BB";
+    const V9_END: &str = "AAFF200A00600011C2000100EC004E0000080001000E0C0000020000000000004200000107000000640000010000270000000000000000000A0000000E0C00000000000000000040000001080000006400000100002700000000000000C395BB";
+    const V9_OFF: &str = "AAFF200A00600011D4000100EC004E00000A0000000E0C000000000000000000000000010800000064000001000027000000000000000000000000000E0C000000000000000000000000000A00000064000001000027000000000000004791BB";
+
+    #[test]
+    fn v9wd128h2b_alias_decodes_enveloped_quick_wash_cycle() {
+        let canonical = crate::registry::t2_factory("F_V__F___W.B_1QEUK").unwrap();
+        let alias = crate::registry::t2_factory("F_V__F___W.B_2QEUK").unwrap();
+        assert!(std::ptr::fn_addr_eq(canonical, alias));
+
+        let ha = MockHaConnection::new();
+        let m = Metadata::new("F_V__F___W.B_2QEUK", "F_V__F___W.B_2QEUK", "2.11.224");
+        let thinq = MockThinq2Device::new(DEVICE_ID, m.clone());
+        let _dev = Device::new(ha.clone(), thinq.clone(), m);
+
+        thinq.emit_data(&hex_decode(V9_STANDBY));
+        assert_eq!(prop(&ha, "power").as_deref(), Some("ON"));
+        assert_eq!(prop(&ha, "status").as_deref(), Some("Standby"));
+        assert_eq!(prop(&ha, "initial_time").as_deref(), Some("14"));
+        assert_eq!(prop(&ha, "remaining_time").as_deref(), Some("14"));
+        assert_eq!(prop(&ha, "error").as_deref(), Some("OFF"));
+
+        thinq.emit_data(&hex_decode(V9_WASHING));
+        assert_eq!(prop(&ha, "status").as_deref(), Some("Washing"));
+        assert_eq!(prop(&ha, "remaining_time").as_deref(), Some("12"));
+        assert_eq!(prop(&ha, "course").as_deref(), Some("Quick 14"));
+        assert_eq!(prop(&ha, "temp").as_deref(), Some("20 °C"));
+        assert_eq!(prop(&ha, "spin").as_deref(), Some("400 rpm"));
+        assert_eq!(prop(&ha, "remote_start").as_deref(), Some("ON"));
+        assert_eq!(prop(&ha, "door_lock").as_deref(), Some("OFF"));
+
+        thinq.emit_data(&hex_decode(V9_RINSING));
+        assert_eq!(prop(&ha, "status").as_deref(), Some("Rinsing"));
+        assert_eq!(prop(&ha, "remaining_time").as_deref(), Some("8"));
+
+        thinq.emit_data(&hex_decode(V9_SPINNING));
+        assert_eq!(prop(&ha, "status").as_deref(), Some("Spinning"));
+        assert_eq!(prop(&ha, "remaining_time").as_deref(), Some("3"));
+
+        thinq.emit_data(&hex_decode(V9_END));
+        assert_eq!(prop(&ha, "status").as_deref(), Some("End"));
+
+        thinq.emit_data(&hex_decode(V9_OFF));
+        assert_eq!(prop(&ha, "power").as_deref(), Some("OFF"));
+        assert_eq!(prop(&ha, "status").as_deref(), Some("Off"));
+        assert_eq!(prop(&ha, "energy").as_deref(), Some("39"));
+        assert_eq!(prop(&ha, "door_lock").as_deref(), Some("ON"));
     }
 }

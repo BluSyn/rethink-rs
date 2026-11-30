@@ -13,7 +13,9 @@ use crate::washer_common::{
     course_name, fy_base_components, install_components, smart_course_name, soil_level,
     SMART_COURSES, SOIL_LABELS, SPIN_LABELS, TEMPERATURE_LABELS,
 };
-use rethink_core::device_base::{default_config, process_common_status, AabbDeviceCore};
+use rethink_core::device_base::{
+    default_config, process_common_status, process_enveloped_status, AabbDeviceCore,
+};
 use rethink_core::{DeviceDiscovery, HaConnection, Metadata, Thinq2Device};
 use rethink_util::sync::Mutex;
 use serde_json::json;
@@ -311,10 +313,28 @@ impl Device {
         if let Some(rec) = process_common_status(buf, 0x20, RECORD_LEN) {
             self.configure(false);
             self.process_record(rec, true);
-        } else if let Some(rec) = process_common_status(buf, 0x20, SHORT_RECORD_LEN) {
+            return;
+        }
+        if let Some(rec) = process_common_status(buf, 0x20, SHORT_RECORD_LEN) {
             self.configure(true);
             *self.short_record.lock() = Some(rec.to_vec());
             self.process_record(rec, false);
+            return;
+        }
+        // WV9-1609B (F_V__Y___W.B__QEUK) uses long AA FF framing: plain 0xEB frames carry
+        // the 39-byte record after an 11-byte header, and 0x0A envelopes carry 0xEC pairs.
+        if buf.len() == 13 + RECORD_LEN + 1
+            && buf[0] == 0x20
+            && buf[1] == 0xeb
+            && u16::from_be_bytes([buf[11], buf[12]]) as usize == RECORD_LEN
+        {
+            self.configure(false);
+            self.process_record(&buf[13..13 + RECORD_LEN], true);
+            return;
+        }
+        if let Some(rec) = process_enveloped_status(buf, 0x20, RECORD_LEN) {
+            self.configure(false);
+            self.process_record(rec, true);
         }
     }
 
@@ -1106,5 +1126,70 @@ mod tests {
         let downloaded = comps["downloaded_course"]["options"].as_array().unwrap();
         assert_eq!(downloaded.len(), SMART_COURSES.len());
         assert_eq!(comps["program_delay"]["max"], 19);
+    }
+
+    // Captured from F4WV9009P2W (F_V__Y___W.B_2QEUK, sw 2.11.224): enveloped 39-byte records.
+    const ENVELOPED_COTTON: &str = "aaff200a006000502b000100ec004e0000060300033a0100030a04010000000042010005020000006700000100046200000000000000000006023b033a0100030a040100000000420100050200000067000001000462000000000040000e45bb";
+    const ENVELOPED_MIX_SPINNING: &str = "aaff200a0060001ad1000100ec004e00000800080126070000070000000000004201000107000000670000010001db0000000000000000000800080126070000070000000000004201000107000000670000010001db0000000000c000732fbb";
+    const ENVELOPED_NOT_STATUS: &[&str] = &[
+        "aaff200a0060001b0500010102004e0a01026503fe00c9080064000701260000143f3f3e42423f3f3e4242ffffffffff000000000000000000000000000000000000000000000000000000000000000000000000014800000000000e93d1a0bb",
+        "aaff200a0054001b7b000101030042080a01020803fe00cb0a000007020401020700800000670100ffe603e8fe01ff050906400ce40ab404ba02500a04b004b001000008050076060000f8012e02550058db31bb",
+        "aaff200a0039001b7e00010ae2002700000401260126070003070401000000400221000101000000670000000001ec00000000000000b869bb",
+        "aaff200a0058001b7f0001010400460903010100040506073900000000ff014d00fd0000021c1900032718000a05fd787400fd00fd00fdfdfd00000489012601030c00072102000464001080123cdc59569a00091a5ec0bb",
+    ];
+    const ENVELOPED_MIX_END: &str = "aaff200a0060001b80000100ec004e00000800010126070000070000000000004201000107000000670000010001ec0000000000000000000a00000126070000000000000000004001000108000000670000010001ec00000000000000255bbb";
+
+    // Captured from LG WV9-1609B (F_V__Y___W.B__QEUK, sw 2.11.224): long-framed 0xEB and 0x0A 0xEC.
+    const WV9_EB_START: &str = "AAFF20EB003900444B000101010027000004010C010C120003010601000000004000000101002C006400000000000000000000000000B939BB";
+    const WV9_EB_LATER: &str = "AAFF20EB00390044930001010100270000060107010C120003010601000000004000000104002C006400000000006E000000000040001B91BB";
+    const WV9_EC_ENVELOPE: &str = "AAFF200A0060004493000100EC004E00390044930001010100270000060107010C120003010601000000004000000104002C006400000000060107010C120003010601000000004000000104002C006400000000006E000000000040000EECBB";
+
+    #[test]
+    fn enveloped_status_record_decodes_and_non_status_envelopes_leave_state_alone() {
+        let (ha, thinq, _) = make();
+        thinq.emit_data(&hex_decode(ENVELOPED_COTTON));
+        assert_eq!(prop(&ha, "status").as_deref(), Some("Washing"));
+        assert_eq!(prop(&ha, "course").as_deref(), Some("Cotton"));
+        assert_eq!(prop(&ha, "temp").as_deref(), Some("40 °C"));
+        assert_eq!(prop(&ha, "spin").as_deref(), Some("1400 rpm"));
+        assert_eq!(prop(&ha, "soil").as_deref(), Some("Normal"));
+        assert_eq!(prop(&ha, "remaining_time").as_deref(), Some("179"));
+        assert_eq!(prop(&ha, "initial_time").as_deref(), Some("238"));
+        assert_eq!(prop(&ha, "door_lock").as_deref(), Some("OFF"));
+        assert_eq!(prop(&ha, "error").as_deref(), Some("OFF"));
+
+        let (ha, thinq, _) = make();
+        thinq.emit_data(&hex_decode(ENVELOPED_MIX_SPINNING));
+        for frame in ENVELOPED_NOT_STATUS {
+            thinq.emit_data(&hex_decode(frame));
+        }
+        assert_eq!(prop(&ha, "status").as_deref(), Some("Spinning"));
+        assert_eq!(prop(&ha, "remaining_time").as_deref(), Some("8"));
+        assert_eq!(prop(&ha, "initial_time").as_deref(), Some("98"));
+        assert_eq!(prop(&ha, "course").as_deref(), Some("Mix"));
+        assert_eq!(prop(&ha, "error").as_deref(), Some("OFF"));
+
+        thinq.emit_data(&hex_decode(ENVELOPED_MIX_END));
+        assert_eq!(prop(&ha, "status").as_deref(), Some("End"));
+        assert_eq!(prop(&ha, "remaining_time").as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn wv9_long_framed_eb_and_enveloped_ec_decode() {
+        let (ha, thinq, _) = make_t2("F_V__Y___W.B__QEUK", Device::new);
+        thinq.emit_data(&hex_decode(WV9_EB_START));
+        assert_eq!(prop(&ha, "remaining_time").as_deref(), Some("72"));
+        assert_eq!(prop(&ha, "initial_time").as_deref(), Some("72"));
+        assert_eq!(prop(&ha, "cycles").as_deref(), Some("44"));
+        assert_eq!(prop(&ha, "course").as_deref(), Some("Drum Clean"));
+        assert_eq!(prop(&ha, "temp").as_deref(), Some("60 °C"));
+
+        thinq.emit_data(&hex_decode(WV9_EB_LATER));
+        assert_eq!(prop(&ha, "remaining_time").as_deref(), Some("67"));
+        assert_eq!(prop(&ha, "energy").as_deref(), Some("110"));
+
+        let (ha2, thinq2, _) = make_t2("F_V__Y___W.B__QEUK", Device::new);
+        thinq2.emit_data(&hex_decode(WV9_EC_ENVELOPE));
+        assert_eq!(prop(&ha2, "course").as_deref(), Some("Drum Clean"));
     }
 }

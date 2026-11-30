@@ -64,13 +64,14 @@ An alias is the same handler, not a second implementation. Where one alias drops
 | ThinQ modelId | Sold as | This handler |
 | --- | --- | --- |
 | `2REF11EIDA__4` | LF28H8330S | Fridge and freezer setpoints, and the flex drawer. |
-| `2REF11EIDG__4` | LRFXC2606S / LRFXS3106S | Setpoints, Ice Plus, Sabbath, Smart Learner, filter life, and water use. |
+| `2REF11EIDG__4`, `2REF11EBIW__4` | LRFXC2606S / LRFXS3106S, and LRFLC2706S for the alias | Setpoints, Ice Plus, Sabbath, Smart Learner, filter life, and water use. |
 | `2REF11EICT__4` | LRYXC2606S | The EIDG controls, plus Craft Ice and the ice-maker states. Sabbath schedule is left out. |
 | `2REF11EID___2` | LFXC22526S (ThinQ1) | ThinQ1 15-byte status, model-JSON setpoint tables, dynamic optional entities (Ice Plus, air/water filters, Smart Saving, Sabbath), and `ControlData` writes. |
 | `2REF11EICDX_2` | LHFS28XBS | Nonlinear Celsius and linear Fahrenheit setpoints, Ice Plus, Craft Ice, Sabbath, Smart Learner, Smart Grid, water filter, and per-door events. |
 | `2REF11EBIVPC4` | Unknown | Celsius setpoints in this model's raw units, door, express freeze, and Shabbat. |
 | `2REF11EII__M2`, `2REF12EII_N_2` | LMXS28626S, and GC-L228FTL1 for the alias | Setpoints from the model-JSON maps (with `2REF12EII_N_2`'s own Celsius/Fahrenheit tables). This handler does not ack the appliance. |
-| `2REF12EICD__2` | Unknown fridge | 26-byte status with nonlinear Celsius tables, 41-byte `F0 17` writes, Ice Plus, Sabbath, Smart Learner, and Craft Ice. |
+| `2REF12EICD__2` | Unknown | 26-byte status with nonlinear Celsius tables, 41-byte `F0 17` writes, Ice Plus, Sabbath, Smart Learner, and Craft Ice. |
+| `2REF12EICDA_2` | Unknown | 26-byte status with nonlinear Celsius tables, linear Fahrenheit, Ice Plus, Sabbath, display lock, Craft Ice (`3 balls` / `6 balls`), and 41-byte `F0 17` writes. |
 | `2REF12EII_P_2` | GML844 slim multi-door | Fridge and freezer setpoints with this model's own formulas. |
 | `2REF12EJDD__2` | LRFDS3006D | 18-byte status with model-JSON temperature maps, Ice Plus, Smart Grid, Sabbath Mode, door, and water/fresh-air filter health. |
 | `2REFT1DIC4P_U` | GF-V700BSLC | Setpoints, express freeze, and Craft Ice. |
@@ -81,7 +82,7 @@ An alias is the same handler, not a second implementation. Where one alias drops
 | `2REB1GLVB1__2` | GSB470BASZ | Setpoints, express cool, express freeze, and eco friendly. |
 | `2REBGLUB_2P__` | GBBSJ2CCEP | Setpoints, Super Cool, Vacation, Fresh Converter, door counts, energy, and night view. |
 | `2REBGLUBD1P_A` | GBBSJ11ESW | Setpoints, Super Freeze, Vacation, and Super Cool. Only the fridge door is reported. |
-| `2RES1VE600FWC`, `2RES1VE61NFWA` | GA-B509CMUM, and GSX961MCCZ for the alias | Setpoints and express freeze. Only `2RES1VE61NFWA` publishes Pure N Fresh filter health. |
+| `2RES1VE600FWC`, `2RES1VE61NFWA`, `2RES1VE61NFWC` | GA-B509CMUM, GSX961MCCZ, and GSL761MCXV for the aliases | Setpoints and express freeze. Only `2RES1VE61NFWA` publishes Pure N Fresh filter health; only `2RES1VE61NFWC` publishes separate fridge and freezer doors (`10 A8`). |
 
 ### Washing machines
 
@@ -89,14 +90,14 @@ An alias is the same handler, not a second implementation. Where one alias drops
 | --- | --- | --- |
 | `Y_V8_Y___W.B32QEUK` | FSR7A04PG | Course and options. Run programme sends one `F0 26` frame. |
 | `Y_V8_Y___W.B_2QEUK` | F2WR709S2W | The `Y_V8_Y___W.B32QEUK` handler (power and `run_programme` stay writable); start, pause, Delay End, and the wash-option switches are withdrawn. |
-| `F_V7_Y___W.B_2QEUK`, `F_V8_Y___W.B_2QEUK`, `F_V__Y___W.B_2QEUK`, `F_V7_Y___W.B__QEUK`, `F_V__Y___W.B__QEUK`, `F_V3_Y___W.B_2QEUK` | F4WV508S2E, F4WV709P1E (32-byte F4WV909P2TE), TW4V9RW9W, F2V5PS0W, WV9-1609B, F82AV35WHS. All aliases of one handler. | Course, spin, temperature, power, start, and pause. A 32-byte record also gets remote start and Delay End. |
+| `F_V7_Y___W.B_2QEUK`, `F_V8_Y___W.B_2QEUK`, `F_V__Y___W.B_2QEUK`, `F_V7_Y___W.B__QEUK`, `F_V__Y___W.B__QEUK`, `F_V3_Y___W.B_2QEUK` | F4WV508S2E, F4WV709P1E (32-byte F4WV909P2TE), TW4V9RW9W / F4WV9009P2W, F2V5PS0W, WV9-1609B, F82AV35WHS. All aliases of one handler. | Course, spin, temperature, power, start, and pause (plain, long-framed `0xEB`, and enveloped `0x20` status). A 32-byte record also gets remote start and Delay End. |
 | `F_VB_Y___W.B_2QEUK` | F4WV710ATR | The F_V8 record plus detergent and softener doses. Child lock is not exposed. |
 | `F_C__Y___W.A__QEUK`, `F_V7_Y___W.A__QEUK` | F4WV709P1, and WV5-1275W for the alias | 30-byte status, door lock, power, start, and pause. |
 | `F_V__Y___W.A__QEUK` | WV9-1409W | Course at its own offset. Start sends one `F0 26` with the settings held in HA. |
 | `G2V7_Y___W.B_2QEUK` | F2NX50S9TKC | Course, temperature, spin, and power, start, and pause. |
 | `VCDWL2QEUK` | F4X7511TWS | Read-only course and status. Power is off only when the status byte is 0. |
 | `VCCHL2QEUK` | WHX9016TLC washer/dryer | 71-byte enveloped status, dry level, door events, energy, and power/start/pause (`F0 A1` / `F0 E5`). |
-| `F_V__F___W.B_1QEUK`, `F_VA_F___W.B__QEUK`, `F_V7_F___W.B__QEUK` | FV1413H2B / FV1413H2BA, and CV5012PC4A for the third id. The last two ids are aliases. | Course, spin, temperature, dry mode, downloaded cycle, energy, and power/start/pause. |
+| `F_V__F___W.B_1QEUK`, `F_V__F___W.B_2QEUK`, `F_VA_F___W.B__QEUK`, `F_V7_F___W.B__QEUK` | FV1413H2B / FV1413H2BA, V9WD128H2B, Unknown, and CV5012PC4A. The last three ids are aliases. | Course, spin, temperature, dry mode, downloaded cycle, energy, and power/start/pause, including enveloped `0x20` status. |
 | `F_V__F___W.B__QEUK` | CV9011EC4 washer/dryer | The `F_V__F___W.B_1QEUK` handler with enveloped `0x20` status and `Cotton+` at code `0x04`. |
 | `F_VB_F___W.B_2QEUK` | CV74J7S2QA washer/dryer | Course plus eco hybrid, prewash, and steam. Power, start, and pause. |
 | `F_V__F___W.B__ECON` | CV9014WC2 washer/dryer | Staged course (spin, temperature, rinse, dry, delay) then start. |
@@ -193,7 +194,7 @@ An alias is the same handler, not a second implementation. Where one alias drops
 
 ### Not yet supported
 
-As of upstream master `8e3db5d4bf7733b5278b072edafac820cbb077bf` (fetched 2026-11-24) and the open-PR search `repo:anszom/rethink is:pr is:open` (100 PRs that day) on [anszom/rethink](https://github.com/anszom/rethink), every ThinQ `modelId` named by upstream master or open pull requests is registered in the tables above.
+As of upstream master `e7e2f378dd6a241cf18f8adefe483ed98e593125` (fetched 2026-11-30) and the open-PR search `repo:anszom/rethink is:pr is:open` (99 PRs that day) on [anszom/rethink](https://github.com/anszom/rethink), every ThinQ `modelId` named by upstream master or open pull requests is registered in the tables above.
 
 Unlisted appliances can still be used in **bridge mode** (no HA translation). For new devices or gaps, contribute **upstream**, not here.
 

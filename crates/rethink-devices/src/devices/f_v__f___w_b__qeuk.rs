@@ -15,7 +15,7 @@ pub fn create(
     thinq: Arc<dyn Thinq2Device>,
     meta: Metadata,
 ) -> Arc<dyn DeviceHandler> {
-    Device::with_options(ha, thinq, meta, true, true)
+    Device::with_options(ha, thinq, meta, true)
 }
 
 #[cfg(test)]

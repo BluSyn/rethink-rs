@@ -454,6 +454,9 @@ mod tests {
     #[test]
     fn registry_resolves() {
         assert!(crate::registry::t2_factory("2REF11EIDG__4").is_some());
+        let canonical = crate::registry::t2_factory("2REF11EIDG__4").unwrap();
+        let alias = crate::registry::t2_factory("2REF11EBIW__4").unwrap();
+        assert!(std::ptr::fn_addr_eq(canonical, alias));
     }
 
     #[test]
@@ -485,5 +488,49 @@ mod tests {
         assert_eq!(prop(&ha, "fresh_air_filter").as_deref(), Some("0"));
         thinq.emit_data(&hex_decode(SHORT_AIR_FILTER_RESET));
         assert_eq!(prop(&ha, "fresh_air_filter").as_deref(), Some("100"));
+    }
+
+    // 2REF11EBIW__4 (LRFLC2706S) sends the same 68-byte status block (34 °F / -2 °F, °F).
+    const EBIW_INITIAL: &str = "AA4A10EB020A080104020600000001FFFFFF00FFFF00FFFFFFFFFFFFFF02000101FF0000FF02FF0000FFFFFF01FF00FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0078FFFFFF33BB";
+    const EBIW_DOOR_OPEN: &str = "AA8E10EC020A080104020600000001FFFFFF00FFFF00FFFFFFFFFFFFFF02000101FF0000FF02FF0000FFFFFF01FF00FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0078FFFFFF020A080104020601000001FFFFFF00FFFF00FFFFFFFFFFFFFF02000101FF0000FF02FF0000FFFFFF01FF00FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0078FFFFFF76BB";
+    const EBIW_DOOR_CLOSED: &str = "AA8E10EC020A080104020601000001FFFFFF00FFFF00FFFFFFFFFFFFFF02000101FF0000FF02FF0000FFFFFF01FF00FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0078FFFFFF020A080104020600000001FFFFFF00FFFF00FFFFFFFFFFFFFF02000101FF0000FF02FF0000FFFFFF01FF00FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0078FFFFFF76BB";
+    const EBIW_ICE_PLUS_ON: &str = "AA8E10EC020A080104020600000001FFFFFF00FFFF00FFFFFFFFFFFFFF02000101FF0000FF02FF0000FFFFFF01FF00FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0078FFFFFF020A080204020600000001FFFFFF00FFFF00FFFFFFFFFFFFFF02000101FF0000FF02FF0000FFFFFF01FF00FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0078FFFFFF76BB";
+    const EBIW_ICE_PLUS_OFF: &str = "AA8E10EC020A080204020600000001FFFFFF00FFFF00FFFFFFFFFFFFFF02000101FF0000FF02FF0000FFFFFF01FF00FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0078FFFFFF020A080104020600000001FFFFFF00FFFF00FFFFFFFFFFFFFF02000101FF0000FF02FF0000FFFFFF01FF00FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0078FFFFFF76BB";
+
+    #[test]
+    fn lrflc2706s_alias_decodes_status_door_filters_and_ice_plus() {
+        let ha = MockHaConnection::new();
+        let m = Metadata::new("2REF11EBIW__4", "2REF11EBIW__4", "");
+        let thinq = MockThinq2Device::new(DEVICE_ID, m.clone());
+        let dev = Device::new(ha.clone(), thinq.clone(), m);
+
+        thinq.emit_data(&hex_decode(EBIW_INITIAL));
+        assert_eq!(prop(&ha, "fridge_setpoint").as_deref(), Some("34"));
+        assert_eq!(prop(&ha, "freezer_setpoint").as_deref(), Some("-2"));
+        assert_eq!(prop(&ha, "door").as_deref(), Some("OFF"));
+        assert_eq!(prop(&ha, "ice_plus").as_deref(), Some("OFF"));
+        assert_eq!(prop(&ha, "water_filter").as_deref(), Some("0"));
+        assert_eq!(prop(&ha, "fresh_air_filter").as_deref(), Some("0"));
+
+        thinq.emit_data(&hex_decode(EBIW_DOOR_OPEN));
+        assert_eq!(prop(&ha, "door").as_deref(), Some("ON"));
+        thinq.emit_data(&hex_decode(EBIW_DOOR_CLOSED));
+        assert_eq!(prop(&ha, "door").as_deref(), Some("OFF"));
+
+        dev.set_property("ice_plus", "ON");
+        assert_eq!(
+            hex_encode(thinq.outbox().last().unwrap()),
+            "AA7CF017FFFFFF02FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF000000FFFF00FFFFFFFF00FFFFFFFFFFFFFFFFFF00FFFFFF1EFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0AFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFBEBB"
+        );
+        thinq.emit_data(&hex_decode(EBIW_ICE_PLUS_ON));
+        assert_eq!(prop(&ha, "ice_plus").as_deref(), Some("ON"));
+
+        dev.set_property("ice_plus", "OFF");
+        assert_eq!(
+            hex_encode(thinq.outbox().last().unwrap()),
+            "AA7CF017FFFFFF01FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF000000FFFF00FFFFFFFF00FFFFFFFFFFFFFFFFFF00FFFFFF1EFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0AFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFBFBB"
+        );
+        thinq.emit_data(&hex_decode(EBIW_ICE_PLUS_OFF));
+        assert_eq!(prop(&ha, "ice_plus").as_deref(), Some("OFF"));
     }
 }
