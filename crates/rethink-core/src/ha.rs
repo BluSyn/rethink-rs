@@ -487,6 +487,9 @@ mod ha_mqtt_sink_tests {
             rethink_prefix: "rethink".into(),
             mqtt_user: String::new(),
             mqtt_pass: String::new(),
+            mqtt_ca_file: None,
+            mqtt_cert_file: None,
+            mqtt_key_file: None,
         }
     }
 

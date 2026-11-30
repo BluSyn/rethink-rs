@@ -99,6 +99,15 @@ async fn main() -> Result<()> {
                 .into(),
         );
     }
+    for path in [
+        &mut config.homeassistant.mqtt_ca_file,
+        &mut config.homeassistant.mqtt_cert_file,
+        &mut config.homeassistant.mqtt_key_file,
+    ] {
+        if let Some(p) = path.as_mut().filter(|p| !p.is_empty()) {
+            *p = config_dir.join(&*p).to_string_lossy().into();
+        }
+    }
     if let Some(ref mut bridge) = config.bridge {
         bridge.storage_path = config_dir
             .join(&bridge.storage_path)
@@ -172,12 +181,7 @@ async fn main() -> Result<()> {
 
     // HA MQTT client — same sink instance so publish_fn is set where HaBridge publishes
     if config.mqtt {
-        let sink = ha_sink.clone();
-        tokio::spawn(async move {
-            if let Err(e) = ha_client::start_ha_client(sink).await {
-                eprintln!("[status] HA MQTT client ended: {e}");
-            }
-        });
+        ha_client::start_ha_client(ha_sink.clone()).await?;
     }
 
     let broker = Arc::new(mqtt_broker::Broker::new());

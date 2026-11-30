@@ -11,6 +11,12 @@ pub struct HaConfig {
     pub mqtt_user: String,
     #[serde(default)]
     pub mqtt_pass: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mqtt_ca_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mqtt_cert_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mqtt_key_file: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -523,5 +529,34 @@ mod tests {
             .unwrap()
             .parse::<std::net::SocketAddr>()
             .is_ok());
+    }
+
+    #[test]
+    fn homeassistant_mqtt_tls_files_are_optional_and_parsed() {
+        let text = r#"{
+  "hostname": "rethink.lan",
+  "homeassistant": {
+    "mqtt_url": "mqtts://broker.lan:8883",
+    "discovery_prefix": "homeassistant",
+    "rethink_prefix": "rethink",
+    "mqtt_ca_file": "mqtt-ca.crt",
+    "mqtt_cert_file": "mqtt-client.crt",
+    "mqtt_key_file": "mqtt-client.key"
+  },
+  "ca_key_file": "k",
+  "ca_cert_file": "c",
+  "https_port": 443,
+  "mqtts_port": 8883
+}"#;
+        let cfg = parse_config_text(text).unwrap();
+        assert_eq!(cfg.homeassistant.mqtt_ca_file.as_deref(), Some("mqtt-ca.crt"));
+        assert_eq!(
+            cfg.homeassistant.mqtt_cert_file.as_deref(),
+            Some("mqtt-client.crt")
+        );
+        assert_eq!(
+            cfg.homeassistant.mqtt_key_file.as_deref(),
+            Some("mqtt-client.key")
+        );
     }
 }
