@@ -1351,6 +1351,7 @@ dependencies = [
  "rethink-util",
  "rumqttc",
  "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "tokio",
