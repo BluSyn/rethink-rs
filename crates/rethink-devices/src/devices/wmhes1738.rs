@@ -68,18 +68,15 @@ mod tests {
         assert_eq!(prop(&ha, "remaining_time").as_deref(), Some("20"));
         assert_eq!(prop(&ha, "power_level").as_deref(), Some("50"));
 
-        // Fan speed writes clamp at 5 (not 2).
-        thinq.reset_recorder();
-        dev.set_property("fan_speed", "5");
-        assert_eq!(
-            hex_encode(&thinq.outbox()[0]),
-            "AA0EF043220401050000808042BB"
-        );
+        // Fan speed writes clamp at 5 (not 2) and skip redundant writes.
         thinq.reset_recorder();
         dev.set_property("fan_speed", "9");
         assert_eq!(
             hex_encode(&thinq.outbox()[0]),
             "AA0EF043220401050000808042BB"
         );
+        thinq.reset_recorder();
+        dev.set_property("fan_speed", "5");
+        assert!(thinq.outbox().is_empty());
     }
 }

@@ -1,28 +1,31 @@
 //! T17A1EFHU_F — LG WT7305CV / WT7305CW top-load washer.
 //!
-//! The codes agree with T1789EFH_F (WT7300CW), whose course tables are shared,
-//! but status arrives in class `0x20` long envelopes holding one 29-byte record
-//! (`EB` snapshot) or two (`EC` old then current). Only those are decoded: `E2`
-//! settings echoes can replay the cycle's starting state after End. `start()`
-//! sends the WT7300CW status query, which this model answers with an EB
-//! snapshot. `auto_ack` is on: unacked envelopes repeat about every 1.6 s.
+//! The codes agree with T1789EFH_F (WT7300CW), whose course tables are shared.
+//! Status arrives as 29-byte records either wrapped in class `0x20` long
+//! envelopes (`EB` snapshot or `EC` old then current) or, on sw 2.10.112, as
+//! plain `20 EB` / `20 EC` frames. Only those are decoded: `E2` settings echoes
+//! can replay the cycle's starting state after End. `start()` sends the WT7300CW
+//! status query, which this model answers with an EB snapshot. `auto_ack` is on:
+//! unacked envelopes repeat about every 1.6 s.
 //!
 //! Wash settings are staged in HA and sent in the `F0 26` start/resume command;
 //! untouched fields follow the latest record and the washer enforces its own
-//! interlocks. `F0 25 03 0F` writes a downloaded course preset without starting
-//! it. Power-on is omitted (no verified command), and bytes 5/6 are not an
-//! initial time (they hold 04 15 through a whole cycle).
+//! interlocks. Selecting a course fills in that course's panel defaults (without
+//! overwriting explicitly staged overrides). `F0 25 03 0F` writes a downloaded
+//! course preset without starting it. Power-on is omitted (no verified command).
 //!
-//! Port of upstream PR #292.
+//! Port of upstream PR #292 and PR #380.
 
 use crate::device_trait::DeviceHandler;
 use crate::devices::washer_ctrl::request_status;
 use crate::tl_us_washer_courses::{COURSES, SMART_COURSES};
-use rethink_core::device_base::{default_config, process_enveloped_status, AabbDeviceCore};
+use rethink_core::device_base::{
+    default_config, process_common_status, process_enveloped_status, AabbDeviceCore,
+};
 use rethink_core::{HaConnection, Metadata, PropertyValue, Thinq2Device};
 use rethink_util::sync::Mutex;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 const CLASS_BYTE: u8 = 0x20;
@@ -30,8 +33,15 @@ const RECORD_LENGTH: usize = 29;
 const PHASE_OFFSET: usize = 2;
 const PHASE_OFF: u8 = 0x00;
 const PHASE_PAUSED: u8 = 0x02;
+const PHASE_DELAYED: u8 = 0x09;
+/// The phase before the current one; while Paused it tells a paused Delay Wash from a paused cycle.
+const PRE_PHASE_OFFSET: usize = 21;
+/// The LG app resumes a paused Delay Wash with FF FF in the delay fields so the countdown keeps running.
+const DELAY_KEEP: u8 = 0xff;
 const TIME_HOUR_OFFSET: usize = 3;
 const TIME_MIN_OFFSET: usize = 4;
+const INITIAL_A_OFFSET: usize = 5;
+const INITIAL_B_OFFSET: usize = 6;
 const COURSE_OFFSET: usize = 7;
 const SOIL_OFFSET: usize = 9;
 const SPIN_OFFSET: usize = 10;
@@ -54,10 +64,15 @@ const FLAG_COLD_WASH: u8 = 0x20;
 const FLAG_TURBO_WASH: u8 = 0x40;
 const OPTION_EXTRA_RINSE: u8 = 0x01;
 const OPTION_DEEP_FILL: u8 = 0x02;
+const OPTION_ADD_GARMENT: u8 = 0x04;
 const OPTION_STAIN_CARE: u8 = 0x08;
 const OPTION_SOAK: u8 = 0x20;
 const REMOTE_START_ON: u8 = 0x01;
 const DEEP_FILL_MAX_ON: u8 = 0x08;
+
+const FRAME_TCL: u8 = 0xd8;
+const FRAME_ENERGY: u8 = 0x3e;
+const TUB_CLEAN_DUE_AT: u8 = 30;
 
 /// `F0 26 course soil spin temp rinse 00 00 00 soak delayH delayM smartCourse flags options verb`
 const CMD_START: &[u8] = &[0xf0, 0x26];
@@ -68,6 +83,8 @@ const CMD_PAUSE: &[u8] = &[0xf0, 0x24, 0x04, 0x01, 0x00];
 const CMD_POWER_OFF: &[u8] = &[0xf0, 0x24, 0x01, 0x01, 0x00];
 /// Writes a preset to the Downloaded slot, in the start layout with a zero verb.
 const CMD_DOWNLOAD: &[u8] = &[0xf0, 0x25, 0x03, 0x0f];
+/// Tub Clean as reported with the dial on Tub Clean: course 0C, Light soil, High spin, Hot.
+const TUB_CLEAN_PRESET: [u8; 5] = [0x0c, 0x01, 0x03, 0x05, 0x00];
 
 const STATUS: &[(u8, &str)] = &[
     (0, "Off"),
@@ -122,7 +139,35 @@ const SELECTS: [(&str, Labels, usize); 4] = [
     ("set_temp", TEMP, TEMP_OFFSET),
 ];
 const SELECT_COURSE: usize = 0;
+const SELECT_SOIL: usize = 1;
+const SELECT_SPIN: usize = 2;
 const SELECT_TEMP: usize = 3;
+
+/// Panel defaults for each course from the modelJSON: `(soil, spin, temp, turbo_wash)`.
+/// Other defaulted option switches (`cold_wash`, `stain_care`, `deep_fill`, `deep_fill_max`,
+/// `soak`) default to `false`.
+fn course_defaults(course: u8) -> Option<(u8, u8, u8, bool)> {
+    Some(match course {
+        0x01 => (3, 3, 4, true),  // Normal: Normal, High, Warm, Turbo Wash
+        0x02 => (5, 3, 4, false), // Heavy Duty: Heavy, High, Warm
+        0x04 => (1, 1, 1, false), // Delicates: Light, Low, Tap Cold
+        0x05 => (1, 1, 4, false), // Waterproof: Light, Low, Warm
+        0x07 => (1, 3, 4, true),  // Speed Wash: Light, High, Warm, Turbo Wash
+        0x08 => (3, 1, 4, false), // Bedding: Normal, Low, Warm
+        0x0c => (1, 3, 5, false), // Tub Clean: Light, High, Hot
+        0x11 => (0, 3, 1, false), // Rinse+Spin: Not selected, High, Tap Cold
+        0x12 => (0, 3, 0, false), // Spin Only: Not selected, High, Not selected
+        0x19 => (3, 2, 4, false), // Deep Wash: Normal, Medium, Warm
+        0x29 => (3, 3, 4, true),  // Pre Wash+Normal: Normal, High, Warm, Turbo Wash
+        _ => return None,
+    })
+}
+
+/// Initial time estimate at record bytes 5/6: `N = b5 * 60 + b6`, `hours = N >> 8`, `minutes = N & 0xff`.
+fn initial_minutes(rec: &[u8]) -> PropertyValue {
+    let n = u32::from(rec[INITIAL_A_OFFSET]) * 60 + u32::from(rec[INITIAL_B_OFFSET]);
+    i64::from((n >> 8) * 60 + (n & 0xff)).into()
+}
 
 /// Course, soil, spin, temp, rinse (command units), Turbo Wash, Extra Rinse, Soak, Stain Care.
 type Preset = (u8, u8, u8, u8, u8, bool, bool, bool, bool);
@@ -196,6 +241,8 @@ struct Pending {
     soak: Option<bool>,
     delay_wash: Option<u8>,
     rinse_count: Option<u8>,
+    /// Settings filled in from `course_defaults` rather than explicitly chosen by the user.
+    defaulted: HashSet<&'static str>,
 }
 
 impl Pending {
@@ -210,6 +257,71 @@ impl Pending {
             "set_soak" => &mut self.soak,
             _ => return None,
         })
+    }
+
+    fn apply_course_defaults(&mut self) {
+        let defaults = self.selects[SELECT_COURSE].and_then(course_defaults);
+        let apply_select = |slot: &mut Option<u8>,
+                            defaulted: &mut HashSet<&'static str>,
+                            key: &'static str,
+                            val: Option<u8>| {
+            if slot.is_some() && !defaulted.contains(key) {
+                return;
+            }
+            if let Some(v) = val {
+                *slot = Some(v);
+                defaulted.insert(key);
+            } else if defaulted.remove(key) {
+                *slot = None;
+            }
+        };
+        let apply_switch = |slot: &mut Option<bool>,
+                            defaulted: &mut HashSet<&'static str>,
+                            key: &'static str,
+                            val: Option<bool>| {
+            if slot.is_some() && !defaulted.contains(key) {
+                return;
+            }
+            if let Some(v) = val {
+                *slot = Some(v);
+                defaulted.insert(key);
+            } else if defaulted.remove(key) {
+                *slot = None;
+            }
+        };
+        apply_select(
+            &mut self.selects[SELECT_SOIL],
+            &mut self.defaulted,
+            "set_soil",
+            defaults.map(|d| d.0),
+        );
+        apply_select(
+            &mut self.selects[SELECT_SPIN],
+            &mut self.defaulted,
+            "set_spin",
+            defaults.map(|d| d.1),
+        );
+        apply_select(
+            &mut self.selects[SELECT_TEMP],
+            &mut self.defaulted,
+            "set_temp",
+            defaults.map(|d| d.2),
+        );
+        apply_switch(
+            &mut self.turbo_wash,
+            &mut self.defaulted,
+            "set_turbo_wash",
+            defaults.map(|d| d.3),
+        );
+        for (slot, key) in [
+            (&mut self.cold_wash, "set_cold_wash"),
+            (&mut self.stain_care, "set_stain_care"),
+            (&mut self.deep_fill, "set_deep_fill"),
+            (&mut self.deep_fill_max, "set_deep_fill_max"),
+            (&mut self.soak, "set_soak"),
+        ] {
+            apply_switch(slot, &mut self.defaulted, key, defaults.map(|_| false));
+        }
     }
 }
 
@@ -324,6 +436,15 @@ impl State {
         } else {
             VERB_START
         };
+        let resuming_delay =
+            rec[PHASE_OFFSET] == PHASE_PAUSED && rec[PRE_PHASE_OFFSET] == PHASE_DELAYED;
+        let [delay_h, delay_m] = if let Some(hours) = p.delay_wash {
+            [hours, 0]
+        } else if resuming_delay {
+            [DELAY_KEEP, DELAY_KEEP]
+        } else {
+            [rec[DELAY_HOUR_OFFSET], rec[DELAY_MIN_OFFSET]]
+        };
         let data = [
             course,
             soil,
@@ -334,12 +455,8 @@ impl State {
             0,
             0,
             u8::from(soak),
-            p.delay_wash.unwrap_or(rec[DELAY_HOUR_OFFSET]),
-            if p.delay_wash.is_none() {
-                rec[DELAY_MIN_OFFSET]
-            } else {
-                0
-            },
+            delay_h,
+            delay_m,
             if p.selects[SELECT_COURSE].is_none() {
                 rec[SMART_COURSE_OFFSET]
             } else {
@@ -375,12 +492,34 @@ impl Device {
         let dev = this.clone();
         thinq.on_data(Box::new(move |data| {
             if let Some(inner) = dev.core.process_data_envelope(data) {
-                if let Some(rec) = process_enveloped_status(inner, CLASS_BYTE, RECORD_LENGTH) {
-                    dev.process_status(rec);
-                }
+                dev.process_aabb(inner);
             }
         }));
         this
+    }
+
+    fn process_aabb(&self, buf: &[u8]) {
+        if buf.len() == 3 && buf[0] == CLASS_BYTE && buf[1] == FRAME_TCL {
+            self.core
+                .publish_property("tub_clean_count", i64::from(buf[2]).into());
+            self.core
+                .publish_on_off("tub_clean_due", buf[2] >= TUB_CLEAN_DUE_AT);
+            return;
+        }
+        if buf.len() == 7 && buf[0] == CLASS_BYTE && buf[1] == FRAME_ENERGY {
+            let since = u16::from_be_bytes([buf[2], buf[3]]);
+            let cycle = u16::from_be_bytes([buf[4], buf[5]]);
+            self.core
+                .publish_property("energy_since_report", i64::from(since).into());
+            self.core
+                .publish_property("cycle_energy", i64::from(cycle).into());
+            return;
+        }
+        if let Some(rec) = process_enveloped_status(buf, CLASS_BYTE, RECORD_LENGTH)
+            .or_else(|| process_common_status(buf, CLASS_BYTE, RECORD_LENGTH))
+        {
+            self.process_status(rec);
+        }
     }
 
     fn process_status(&self, record: &[u8]) {
@@ -417,6 +556,11 @@ impl Device {
         core.publish_flag("cold_wash", flags, FLAG_COLD_WASH);
         core.publish_flag("extra_rinse", options, OPTION_EXTRA_RINSE);
         core.publish_flag("soak", options, OPTION_SOAK);
+        core.publish_property("initial_time", initial_minutes(&rec));
+        core.publish_on_off(
+            "add_garment",
+            phase != PHASE_OFF && (options & OPTION_ADD_GARMENT) != 0,
+        );
         core.publish_flag("stain_care", options, OPTION_STAIN_CARE);
         core.publish_flag("deep_fill", options, OPTION_DEEP_FILL);
         core.publish_flag("deep_fill_max", rec[DEEP_FILL_MAX_OFFSET], DEEP_FILL_MAX_ON);
@@ -460,7 +604,13 @@ impl Device {
                 _ => return,
             }
         };
-        self.stage(|pending| pending.selects[i] = code);
+        self.stage(|pending| {
+            pending.selects[i] = code;
+            pending.defaulted.remove(SELECTS[i].0);
+            if i == SELECT_COURSE {
+                pending.apply_course_defaults();
+            }
+        });
     }
 
     fn set_switch(&self, prop: &str, value: &str) {
@@ -476,10 +626,13 @@ impl Device {
                 return;
             };
             *switch = Some(on);
+            pending.defaulted.remove(prop);
             if prop == "set_cold_wash" && on {
                 // As the panel and LG's captured Start do: Cold, with Turbo Wash off.
                 pending.selects[SELECT_TEMP] = Some(TEMP_COLD);
                 pending.turbo_wash = Some(false);
+                pending.defaulted.remove("set_temp");
+                pending.defaulted.remove("set_turbo_wash");
             }
             if prop == "set_extra_rinse" && (!on || pending.rinse_count == Some(0)) {
                 pending.rinse_count = None;
@@ -564,6 +717,14 @@ impl DeviceHandler for Device {
                 }
             }
             "pause" => self.core.send(CMD_PAUSE),
+            "start_tub_clean" => {
+                let mut cmd = Vec::with_capacity(CMD_START.len() + 15);
+                cmd.extend_from_slice(CMD_START);
+                cmd.extend_from_slice(&TUB_CLEAN_PRESET);
+                cmd.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, VERB_START]);
+                self.core.send(&cmd);
+                self.reset_settings();
+            }
             "power_off" => {
                 self.core.send(CMD_POWER_OFF);
                 self.reset_settings();
@@ -812,6 +973,34 @@ fn components() -> HashMap<String, Value> {
         (
             "reset_settings",
             json!({"platform":"button","unique_id":"$deviceid-reset_settings","command_topic":"$this/reset_settings/set","name":"Reset settings","icon":"mdi:restore"}),
+        ),
+        (
+            "start_tub_clean",
+            json!({"platform":"button","unique_id":"$deviceid-start_tub_clean","command_topic":"$this/start_tub_clean/set","name":"Start Tub Clean","icon":"mdi:washing-machine"}),
+        ),
+        (
+            "add_garment",
+            json!({"platform":"binary_sensor","unique_id":"$deviceid-add_garment","state_topic":"$this/add_garment","name":"Add Garment","icon":"mdi:tshirt-crew-outline"}),
+        ),
+        (
+            "initial_time",
+            json!({"platform":"sensor","unique_id":"$deviceid-initial_time","state_topic":"$this/initial_time","name":"Initial time estimate","icon":"mdi:timer-sand","device_class":"duration","unit_of_measurement":"min"}),
+        ),
+        (
+            "tub_clean_count",
+            json!({"platform":"sensor","unique_id":"$deviceid-tub_clean_count","state_topic":"$this/tub_clean_count","name":"Washes since Tub Clean","icon":"mdi:counter","state_class":"measurement","entity_category":"diagnostic"}),
+        ),
+        (
+            "tub_clean_due",
+            json!({"platform":"binary_sensor","unique_id":"$deviceid-tub_clean_due","state_topic":"$this/tub_clean_due","name":"Tub Clean due","icon":"mdi:washing-machine-alert","device_class":"problem"}),
+        ),
+        (
+            "cycle_energy",
+            json!({"platform":"sensor","unique_id":"$deviceid-cycle_energy","state_topic":"$this/cycle_energy","name":"Cycle energy","icon":"mdi:lightning-bolt-circle","device_class":"energy","unit_of_measurement":"Wh","state_class":"total_increasing"}),
+        ),
+        (
+            "energy_since_report",
+            json!({"platform":"sensor","unique_id":"$deviceid-energy_since_report","state_topic":"$this/energy_since_report","name":"Energy since last report","icon":"mdi:lightning-bolt","device_class":"energy","unit_of_measurement":"Wh","entity_category":"diagnostic"}),
         ),
     ]
     .into_iter()
@@ -1171,7 +1360,6 @@ mod tests {
             SETTINGS_SYNC,
             PERIODIC_DATA,
             REMOTE_ECHO,
-            HEARTBEAT,
             START_ACK,
             START_SETTINGS_SYNC,
             COLD_START_SETTINGS_SYNC,
@@ -1192,11 +1380,15 @@ mod tests {
     }
 
     #[test]
-    fn the_fixed_04_15_field_is_not_published_as_an_initial_time() {
-        // it read 04 15 through this whole 62-minute cycle
-        let ha = feed(&[DEEP_WASH_STARTED, WASHING, RINSING, SPINNING, END]);
-        assert!(prop(&ha, "initial_time").is_none());
-        assert!(!config(&ha).components.contains_key("initial_time"));
+    fn envelope_framed_initial_time_decodes_hours_times_256_plus_minutes() {
+        let (ha, thinq, _) = make();
+        emit(&thinq, DEEP_WASH_STARTED);
+        assert_eq!(prop(&ha, "initial_time").as_deref(), Some("78"));
+        for f in [WASHING, RINSING, SPINNING, END] {
+            emit(&thinq, f);
+            assert_eq!(prop(&ha, "initial_time").as_deref(), Some("65"));
+        }
+        assert!(config(&ha).components.contains_key("initial_time"));
     }
 
     #[test]
@@ -2130,5 +2322,107 @@ mod tests {
             assert_eq!(components[key]["platform"], platform, "{key}");
             assert!(components[key].get("unique_id").is_some(), "{key}");
         }
+    }
+
+    #[test]
+    fn plain_framed_status_tcl_energy_and_start_tub_clean() {
+        const PLAIN_EB: &str = "AA2320EB001B050036003A19000302020000000004040000000300000064000001ADBB";
+        const PLAIN_ADD_GARMENT_OFF: &str = "AA4020EC001B050034003A19000302020000000004040000000300000064000003001B050034003A1900030202000000000400000000030000006400000367BB";
+        const PLAIN_OFF: &str = "AA4020EC001B080001003B19000002000000000000000000020700000064000050001B000001003B1900030204000000000000000002080000006400005031BB";
+
+        let (ha, thinq, dev) = make();
+        emit(&thinq, PLAIN_EB);
+        expect(&ha, "status", "Washing");
+        expect(&ha, "remaining_time", "54");
+        expect(&ha, "initial_time", "58");
+        expect(&ha, "add_garment", "ON");
+
+        emit(&thinq, PLAIN_ADD_GARMENT_OFF);
+        expect(&ha, "remaining_time", "52");
+        expect(&ha, "initial_time", "58");
+        expect(&ha, "add_garment", "OFF");
+
+        emit(&thinq, PLAIN_OFF);
+        expect(&ha, "power", "OFF");
+        expect(&ha, "add_garment", "OFF");
+
+        // 0xD8 TCLCount and 0x3E energy frames
+        emit(&thinq, HEARTBEAT);
+        expect(&ha, "tub_clean_count", "45");
+        expect(&ha, "tub_clean_due", "ON");
+        emit(&thinq, "AA0720D839B7BB");
+        expect(&ha, "tub_clean_count", "57");
+        expect(&ha, "tub_clean_due", "ON");
+        emit(&thinq, "AA0720D80CE0BB");
+        expect(&ha, "tub_clean_due", "OFF");
+
+        emit(&thinq, "AA0B203E000F003E0431BB");
+        expect(&ha, "energy_since_report", "15");
+        expect(&ha, "cycle_energy", "62");
+
+        // Start Tub Clean button matches Start with the dial on Tub Clean
+        emit(&thinq, NORMAL);
+        thinq.reset_recorder();
+        dev.set_property("start_tub_clean", "PRESS");
+        assert_eq!(
+            hex_encode(&thinq.outbox()[0]),
+            "AA15F0260C0103050000000000000000000003B8BB"
+        );
+    }
+
+    #[test]
+    fn set_course_applies_panel_defaults_and_preserves_explicit_overrides() {
+        const BLANK_STANDBY: &str = "AA4020EC001B000001003319000302040000000000000000020800000064000037001B0100390039000000000000000000008000000000000000640000002BBB";
+        let (ha, thinq, dev) = make();
+        emit(&thinq, BLANK_STANDBY);
+        dev.set_property("set_course", "Heavy Duty");
+        expect(&ha, "set_soil", "Heavy");
+        expect(&ha, "set_spin", "High");
+        expect(&ha, "set_temp", "Warm");
+        expect(&ha, "set_turbo_wash", "OFF");
+
+        dev.set_property("set_temp", "Cold");
+        dev.set_property("set_course", "Deep Wash");
+        expect(&ha, "set_soil", "Normal");
+        expect(&ha, "set_spin", "Medium");
+        expect(&ha, "set_temp", "Cold");
+
+        thinq.reset_recorder();
+        dev.set_property("start", "PRESS");
+        assert_eq!(&thinq.outbox()[0][4..8], &[0x19, 0x03, 0x02, 0x02]);
+    }
+
+    #[test]
+    fn resume_paused_delay_wash_sends_ff_ff_unless_new_delay_staged() {
+        const STANDBY: &str = "AA4020EC001B010039003901000102040000000040000100000064000064000000001B0100390039010001020400000000440001000000640000640000006DBB";
+        const DELAYED: &str = "AA4020EC001B010039003901000102040000000044000100000064000064000000001B090039003901000303040000020044000100000100000064000000B3BB";
+        const PAUSED_DELAY: &str = "AA4020EC001B090039003901000303040000020044000100000100000064000000001B020039003901000303040000020044000100000900000064000000C4BB";
+
+        let (ha, thinq, dev) = make();
+        emit(&thinq, STANDBY);
+        dev.set_property("set_course", "Normal");
+        dev.set_property("set_delay_wash", "2");
+        thinq.reset_recorder();
+        dev.set_property("start", "PRESS");
+        assert_eq!(
+            hex_encode(&thinq.outbox()[0]),
+            "AA15F02601030304000000000002000040000370BB"
+        );
+
+        emit(&thinq, DELAYED);
+        expect(&ha, "status", "Delayed");
+        emit(&thinq, PAUSED_DELAY);
+        expect(&ha, "status", "Paused");
+        thinq.reset_recorder();
+        dev.set_property("start", "PRESS");
+        assert_eq!(
+            hex_encode(&thinq.outbox()[0]),
+            "AA15F026010303040000000000FFFF004000014ABB"
+        );
+
+        dev.set_property("set_delay_wash", "3");
+        thinq.reset_recorder();
+        dev.set_property("start", "PRESS");
+        assert_eq!(&thinq.outbox()[0][13..15], &[0x03, 0x00]);
     }
 }

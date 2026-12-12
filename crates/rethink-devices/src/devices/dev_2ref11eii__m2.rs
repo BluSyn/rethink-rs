@@ -123,6 +123,12 @@ fn tables(model_id: &str, unit: TemperatureUnit) -> (&'static [(u8, i64)], &'sta
             TemperatureUnit::C => (FRIDGE_C_2REF12EII_N_2, FREEZER_C_2REF12EII_N_2),
         };
     }
+    if model_id == "2REF12EII_P_2" {
+        return match unit {
+            TemperatureUnit::F => (FRIDGE_F, FREEZER_F),
+            TemperatureUnit::C => (FRIDGE_C_2REF12EII_N_2, FREEZER_C_2REF12EII_N_2),
+        };
+    }
     match unit {
         TemperatureUnit::F => (FRIDGE_F, FREEZER_F),
         TemperatureUnit::C => (FRIDGE_C, FREEZER_C),
@@ -154,8 +160,9 @@ fn range_ends(table: &[(u8, i64)]) -> (i64, i64) {
     (min, max)
 }
 
-fn fresh_air_name(code: u8) -> Option<&'static str> {
+fn fresh_air_name(model_id: &str, code: u8) -> Option<&'static str> {
     match code {
+        1 if model_id == "2REF12EII_P_2" => Some("Off"),
         2 => Some("Auto"),
         3 => Some("Power"),
         _ => None,
@@ -291,18 +298,23 @@ fn components(
     .collect()
 }
 
-/// F017 body is 41 bytes of packed status. Captures put 0x00 at byte 31.
-fn build_setting(fields: &[(&'static str, u8)]) -> Vec<u8> {
+/// F017 body is 41 bytes of packed status. 2REF12EII_P_2 leaves untouched bytes at 0xFF;
+/// 2REF11EII__M2 zeroes the dispenser fields and byte 31 as seen in its cloud captures.
+fn build_setting(model_id: &str, fields: &[(&'static str, u8)]) -> Vec<u8> {
     let mut status = Status::new();
-    status.insert("dispenserMode", 0);
-    status.insert("dispenserCapacity", 0);
-    status.insert("dispenserUnit", 0);
-    status.insert("monDataNumber", 0);
+    if model_id != "2REF12EII_P_2" {
+        status.insert("dispenserMode", 0);
+        status.insert("dispenserCapacity", 0);
+        status.insert("dispenserUnit", 0);
+        status.insert("monDataNumber", 0);
+    }
     for (key, value) in fields {
         status.insert(key, *value);
     }
     let mut body = pack_status(&status, SETTING_LEN);
-    body[31] = 0;
+    if model_id != "2REF12EII_P_2" {
+        body[31] = 0;
+    }
     let mut cmd = Vec::with_capacity(2 + body.len());
     cmd.extend_from_slice(&[0xf0, 0x17]);
     cmd.extend(body);
@@ -349,6 +361,18 @@ impl Device {
         };
         let mut config = default_config(&self.meta, Some(json!({"name": "LG Fridge"})));
         config.components = components(uom, fridge_min, fridge_max, freezer_min, freezer_max);
+        if self.meta.model_id == "2REF12EII_P_2" {
+            if let Some(c) = config.components.get_mut("express_freeze") {
+                c["name"] = json!("Express Freeze");
+            }
+            if let Some(c) = config.components.get_mut("fresh_air_filter") {
+                c["name"] = json!("Pure N Fresh");
+                c["options"] = json!(["Off", "Auto", "Power"]);
+            }
+            if let Some(c) = config.components.get_mut("fresh_air_filter_replace") {
+                c["name"] = json!("Pure N Fresh filter health");
+            }
+        }
         self.core.set_config(config);
     }
 
@@ -401,7 +425,7 @@ impl Device {
             status_get(&status, "expressFreeze") == EXPRESS_ON,
         );
         let fresh = status_get(&status, "freshAirFilter");
-        if let Some(name) = fresh_air_name(fresh) {
+        if let Some(name) = fresh_air_name(&self.meta.model_id, fresh) {
             self.core.publish_property("fresh_air_filter", name.into());
         }
         self.core
@@ -463,6 +487,7 @@ impl DeviceHandler for Device {
             }
             "fresh_air_filter" => {
                 let code = match value {
+                    "Off" if self.meta.model_id == "2REF12EII_P_2" => 1,
                     "Auto" => 2,
                     "Power" => 3,
                     _ => {
@@ -495,7 +520,7 @@ impl DeviceHandler for Device {
                 return;
             }
         }
-        self.core.send(&build_setting(&fields));
+        self.core.send(&build_setting(&self.meta.model_id, &fields));
     }
     fn publish_config(&self) {
         self.core.republish_config();

@@ -1,8 +1,9 @@
-//! AIR_910604_WW — LG PuriCare AS309DWA air purifier (deviceType 402).
+//! AIR_910604_WW — LG PuriCare AS309DWA / PuriCare 360 HIT air purifier (deviceType 402).
 //!
-//! TLV on kind byte 0xA7. The appliance sends full state reports and short changed-tag
-//! notifications unprompted and does not answer the caps query, so nothing is queried and
-//! discovery is published at construction from a fixed field map. Every write reproduces a
+//! TLV on kind byte 0xA7 (accepting both 0x02 and 0x01 change-notice headers). `start()` sends
+//! one values query (0x1f5=2) without periodic refresh; the unit reports changes itself.
+//! Discovery is published at construction from a fixed field map, and switches the mode options
+//! to HIT's `clean`/`sleep` set if the unit reports code 9 or 10. Every write reproduces a
 //! command frame the LG app was captured sending. A write that arrives while the unit is off is
 //! acknowledged and ignored, so mode and fan writes force power on and attach it. In auto mode
 //! the appliance drives the fan itself and ignores a bare fan write; that is left alone. Setting
@@ -15,8 +16,9 @@ use rethink_core::device_base::{default_config, FieldDefinition, TlvDeviceCore};
 use rethink_core::ha::{DeviceDiscovery, HaConnection, PropertyValue};
 use rethink_core::metadata::Metadata;
 use rethink_core::thinq::Thinq2Device;
-use rethink_util::tlv::Tlv;
+use rethink_util::tlv::{self, Tlv};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 const TAG_POWER: u16 = 0x1f7;
@@ -45,6 +47,9 @@ const MODES: &[(&str, u32)] = &[
     ("auto", 16),
 ];
 
+// Vietnamese PuriCare 360 HIT shares AIR_910604_WW but uses only clean (9) and sleep (10).
+const MODES_HIT: &[(&str, u32)] = &[("clean", 9), ("sleep", 10)];
+
 const FAN_SPEEDS: &[(&str, u32)] = &[
     ("low", 2),
     ("medium", 4),
@@ -52,6 +57,10 @@ const FAN_SPEEDS: &[(&str, u32)] = &[
     ("turbo", 7),
     ("auto", 8),
 ];
+
+// Main fan manual steps (HA speed_range 1..=4); 8 is the "auto" preset.
+const SPEED_STEPS: [u32; 4] = [2, 4, 6, 7];
+const FAN_AUTO: u32 = 8;
 
 fn options(table: &[(&'static str, u32)]) -> Vec<&'static str> {
     table.iter().map(|(l, _)| *l).collect()
@@ -91,8 +100,28 @@ impl Device {
         thinq: Arc<dyn Thinq2Device>,
         meta: Metadata,
     ) -> Arc<Self> {
-        let core = TlvDeviceCore::with_caps_query(ha, thinq, false);
+        let core = TlvDeviceCore::with_caps_query(ha, thinq.clone(), false);
         *core.is_values_response.lock() = Some(Box::new(is_values_response));
+
+        // Accept change notices with byte 7 = 0x01 (A7 01 04) used by PuriCare 360 HIT.
+        let core_data = core.clone();
+        thinq.on_data(Box::new(move |buf| {
+            if buf.len() >= 13
+                && buf[2] == 0x04
+                && buf[3] == 0x00
+                && buf[4] == 0x00
+                && buf[5] == 0x00
+                && (buf[6] == 0x87 || buf[6] == 0xa7)
+                && buf[7] == 0x01
+                && (buf[8] == 0x01 || buf[8] == 0x04)
+                && buf[10] as usize == buf.len() - 13
+            {
+                let parsed = tlv::parse(&buf[11..buf.len() - 2]);
+                core_data.process_tlv(&parsed);
+            }
+        }));
+
+        let hit_modes = Arc::new(AtomicBool::new(false));
 
         let mut config = default_config(&meta, Some(json!({"name": "LG PuriCare Air Purifier"})));
         config.components.insert(
@@ -102,7 +131,9 @@ impl Device {
                 "unique_id": "$deviceid-fan",
                 "name": null,
                 "icon": "mdi:air-purifier",
-                "preset_modes": options(FAN_SPEEDS),
+                "speed_range_min": 1,
+                "speed_range_max": SPEED_STEPS.len(),
+                "preset_modes": ["auto"],
             }),
         );
         config.components.insert(
@@ -140,13 +171,51 @@ impl Device {
                 "mode": "box",
             }),
         );
-        add_fields(&core, &mut config);
+        add_fields(&core, &mut config, &hit_modes);
         core.set_config(config);
+
+        // Hook extra key-value updates: switch to HIT mode table when 9/10 appears,
+        // and mirror TAG_FAN to fan-preset_mode alongside fan-percentage.
+        let core_kv = core.clone();
+        let hit_kv = hit_modes.clone();
+        *core.on_key_value_extra.lock() = Some(Box::new(move |k, v| {
+            if k == TAG_MODE
+                && !hit_kv.load(Ordering::Relaxed)
+                && MODES_HIT.iter().any(|(_, c)| *c == v)
+            {
+                hit_kv.store(true, Ordering::Relaxed);
+                let mut cfg_guard = core_kv.config.lock();
+                if let Some(cfg) = cfg_guard.as_mut() {
+                    if let Some(mode_comp) = cfg.components.get_mut("mode") {
+                        mode_comp["options"] = json!(options(MODES_HIT));
+                    }
+                    let cfg_clone = cfg.clone();
+                    drop(cfg_guard);
+                    core_kv.ha.publish_config(&core_kv.id, &cfg_clone);
+                }
+            }
+            if k == TAG_FAN {
+                let preset = if v == FAN_AUTO { "auto" } else { "None" };
+                let mut cache = core_kv.publish_cache.lock();
+                if cache.get("fan-preset_mode").map(String::as_str) != Some(preset) {
+                    cache.insert("fan-preset_mode".to_string(), preset.to_string());
+                    drop(cache);
+                    core_kv
+                        .ha
+                        .publish_property(&core_kv.id, "fan-preset_mode", preset.into());
+                }
+            }
+        }));
+
         Arc::new(Self { core })
     }
 }
 
-fn add_fields(core: &Arc<TlvDeviceCore>, config: &mut DeviceDiscovery) {
+fn add_fields(
+    core: &Arc<TlvDeviceCore>,
+    config: &mut DeviceDiscovery,
+    hit_modes: &Arc<AtomicBool>,
+) {
     // Switching on restores the last mode and fan speed in the same frame, as the app does.
     let mut f = FieldDefinition::new("fan", "").with_id(TAG_POWER);
     f.read_xform = Some(Box::new(on_off));
@@ -160,24 +229,79 @@ fn add_fields(core: &Arc<TlvDeviceCore>, config: &mut DeviceDiscovery) {
     }));
     core.add_field(config, f, true);
 
-    add_powered_enum(
-        core,
-        config,
-        TAG_FAN,
-        "fan",
-        "preset_mode",
-        FAN_SPEEDS,
-        &[TAG_POWER, TAG_MODE],
-    );
-    add_powered_enum(
-        core,
-        config,
-        TAG_MODE,
-        "mode",
-        "",
-        MODES,
-        &[TAG_POWER, TAG_FAN],
-    );
+    // Main fan speed: preset_mode (auto) and percentage (steps 1..=4) share 0x1fa.
+    // preset_mode is registered first so percentage owns fields_by_id[TAG_FAN];
+    // on_key_value_extra publishes fan-preset_mode.
+    {
+        let core_w = core.clone();
+        let mut f = FieldDefinition::new("fan", "preset_mode").with_id(TAG_FAN);
+        f.read_xform = Some(Box::new(|raw| {
+            Some(if raw == FAN_AUTO { "auto" } else { "None" }.into())
+        }));
+        f.write_xform = Some(Box::new(move |val| {
+            if val != "auto" {
+                return None;
+            }
+            core_w.set_raw(TAG_POWER, 1);
+            Some(PropertyValue::from(FAN_AUTO))
+        }));
+        f.write_attach_static = Some(vec![TAG_POWER, TAG_MODE]);
+        core.add_field(config, f, true);
+    }
+    {
+        let core_w = core.clone();
+        let mut f = FieldDefinition::new("fan", "percentage").with_id(TAG_FAN);
+        f.read_xform = Some(Box::new(|raw| {
+            let step = SPEED_STEPS.iter().position(|&c| c == raw);
+            Some(match step {
+                Some(i) => PropertyValue::Int((i + 1) as i64),
+                None => "None".into(),
+            })
+        }));
+        f.write_xform = Some(Box::new(move |val| {
+            let n = crate::js::number(val)?;
+            if !n.is_finite() || n.fract() != 0.0 {
+                return None;
+            }
+            let step = n as i64;
+            if step < 1 || step > SPEED_STEPS.len() as i64 {
+                return None;
+            }
+            core_w.set_raw(TAG_POWER, 1);
+            Some(PropertyValue::from(SPEED_STEPS[(step - 1) as usize]))
+        }));
+        f.write_attach_static = Some(vec![TAG_POWER, TAG_MODE]);
+        core.add_field(config, f, true);
+    }
+
+    // Operating mode select (switches dynamically to MODES_HIT on HIT units).
+    {
+        let core_w = core.clone();
+        let hit_r = hit_modes.clone();
+        let hit_w = hit_modes.clone();
+        let mut f = FieldDefinition::new("mode", "").with_id(TAG_MODE);
+        f.read_xform = Some(Box::new(move |raw| {
+            let table = if hit_r.load(Ordering::Relaxed) {
+                MODES_HIT
+            } else {
+                MODES
+            };
+            Some(label(table, raw).into())
+        }));
+        f.write_xform = Some(Box::new(move |val| {
+            let table = if hit_w.load(Ordering::Relaxed) {
+                MODES_HIT
+            } else {
+                MODES
+            };
+            let raw = code(table, val)?;
+            core_w.set_raw(TAG_POWER, 1);
+            Some(PropertyValue::from(raw))
+        }));
+        f.write_attach_static = Some(vec![TAG_POWER, TAG_FAN]);
+        core.add_field(config, f, true);
+    }
+
     add_powered_enum(
         core,
         config,
@@ -378,7 +502,10 @@ impl DeviceHandler for Device {
     fn id(&self) -> &str {
         &self.core.id
     }
-    fn start(&self) {}
+    fn start(&self) {
+        // Ask once for a full state frame on connect; no periodic refresh needed.
+        self.core.query();
+    }
     fn drop_device(&self) {
         self.core.drop_device();
     }
@@ -557,6 +684,8 @@ mod tests {
         let factory = crate::registry::t2_factory(MODEL_ID).expect("registered");
         let handler = factory(ha.clone(), thinq.clone(), meta());
         handler.start();
+        assert_eq!(sent_tlvs(&thinq).get(&0x1f5), Some(&2));
+        thinq.reset_recorder();
         thinq.emit_data(&hex_decode(BASE_HEX));
         assert!(ha.device(DEVICE_ID).and_then(|d| d.config).is_some());
         assert_eq!(state(&ha, "mode"), Some("single_clean".into()));
@@ -579,10 +708,9 @@ mod tests {
             c["mode"]["options"],
             json!(["clean_booster", "single_clean", "dual_clean", "auto"])
         );
-        assert_eq!(
-            c["fan"]["preset_modes"],
-            json!(["low", "medium", "high", "turbo", "auto"])
-        );
+        assert_eq!(c["fan"]["speed_range_min"], json!(1));
+        assert_eq!(c["fan"]["speed_range_max"], json!(4));
+        assert_eq!(c["fan"]["preset_modes"], json!(["auto"]));
         assert_eq!(
             c["clean_booster_fan_speed"]["options"],
             json!(["low", "medium", "high", "turbo", "auto"])
@@ -713,8 +841,12 @@ mod tests {
         let (ha, thinq, _dev) = with_base();
         thinq.emit_data(&hex_decode(MAIN_FAN_LOW_HEX));
         assert_eq!(
+            ha.get_property(DEVICE_ID, "fan", "percentage_state"),
+            Some(PropertyValue::Int(1))
+        );
+        assert_eq!(
             ha.get_property(DEVICE_ID, "fan", "preset_mode_state"),
-            Some("low".into())
+            Some("None".into())
         );
         assert_eq!(state(&ha, "clean_booster_fan_speed"), Some("auto".into()));
     }
@@ -809,9 +941,15 @@ mod tests {
         );
 
         thinq.reset_recorder();
-        dev.set_property("fan-preset_mode", "high");
+        dev.set_property("fan-percentage", "3");
         let got = sent_tlvs(&thinq);
         assert_eq!(got.get(&0x1fa), Some(&6));
+        assert_eq!(got.get(&0x1f7), Some(&1));
+
+        thinq.reset_recorder();
+        dev.set_property("fan-preset_mode", "auto");
+        let got = sent_tlvs(&thinq);
+        assert_eq!(got.get(&0x1fa), Some(&8));
         assert_eq!(got.get(&0x1f7), Some(&1));
     }
 
@@ -820,7 +958,8 @@ mod tests {
         let (_ha, thinq, dev) = with_base();
         for (prop, value) in [
             ("mode-", "auto"),
-            ("fan-preset_mode", "low"),
+            ("fan-percentage", "1"),
+            ("fan-preset_mode", "auto"),
             ("clean_booster_fan_speed-", "high"),
         ] {
             thinq.emit_data(&hex_decode(POWER_OFF_HEX));
@@ -886,5 +1025,50 @@ mod tests {
         thinq.reset_recorder();
         dev.set_property("sleep_timer-", "abc");
         assert!(thinq.outbox().is_empty());
+    }
+
+    #[test]
+    fn puricare_360_hit_a7_01_04_change_notices_and_clean_sleep_modes() {
+        const VN_FULL_HEX: &str = "000004000000A70204012A7DC17E4A7E888840CD600008CD200008CCE0000890419001D5600000D5A00E10AB00D800B5CAB600B6487BC1";
+        const VN_FAN_HIGH_HEX: &str = "000004000000A7010401047E86B6461387";
+        const VN_FAN_AUTO_HEX: &str = "000004000000A7010401047E88B648E948";
+        const VN_IONIZER_ON_HEX: &str = "000004000000A701040102D801D5D1";
+        const VN_IONIZER_OFF_HEX: &str = "000004000000A701040102D800C5F0";
+
+        let (ha, thinq, dev) = make_device();
+        thinq.emit_data(&hex_decode(VN_FULL_HEX));
+        // Mode 10 switches discovery to HIT modes (clean / sleep)
+        assert_eq!(state(&ha, "mode"), Some("sleep".into()));
+        let comps = ha.device(DEVICE_ID).unwrap().config.unwrap().components;
+        assert_eq!(comps["mode"]["options"], json!(["clean", "sleep"]));
+
+        thinq.emit_data(&hex_decode(VN_FAN_HIGH_HEX));
+        assert_eq!(
+            ha.get_property(DEVICE_ID, "fan", "percentage_state"),
+            Some(PropertyValue::Int(3))
+        );
+        assert_eq!(
+            ha.get_property(DEVICE_ID, "fan", "preset_mode_state"),
+            Some("None".into())
+        );
+
+        thinq.emit_data(&hex_decode(VN_FAN_AUTO_HEX));
+        assert_eq!(
+            ha.get_property(DEVICE_ID, "fan", "preset_mode_state"),
+            Some("auto".into())
+        );
+        assert_eq!(
+            ha.get_property(DEVICE_ID, "fan", "percentage_state"),
+            Some("None".into())
+        );
+
+        thinq.emit_data(&hex_decode(VN_IONIZER_ON_HEX));
+        assert_eq!(state(&ha, "air_sanitization"), Some("ON".into()));
+        thinq.emit_data(&hex_decode(VN_IONIZER_OFF_HEX));
+        assert_eq!(state(&ha, "air_sanitization"), Some("OFF".into()));
+        assert!(thinq.outbox().is_empty());
+
+        dev.set_property("mode-", "clean");
+        assert_eq!(sent_tlvs(&thinq).get(&0x1f9), Some(&9));
     }
 }

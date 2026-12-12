@@ -251,9 +251,18 @@ impl Device {
         }
     }
 
-    fn send_hood_command(&self) {
-        let fan = *self.fan_speed.lock();
-        let light = *self.light_level.lock();
+    fn send_hood_command(&self, fan: u8, light: u8) {
+        // The microwave beeps on every write, so skip ones that would not change the hood.
+        let mut prev_fan = self.fan_speed.lock();
+        let mut prev_light = self.light_level.lock();
+        if fan == *prev_fan && light == *prev_light {
+            return;
+        }
+        *prev_fan = fan;
+        *prev_light = light;
+        drop(prev_light);
+        drop(prev_fan);
+
         self.core.send(&[
             0xf0,
             0x43,
@@ -291,39 +300,40 @@ impl Device {
     pub fn set_property(&self, prop: &str, mqtt_value: &str) {
         match prop {
             "fan_power" => {
-                let mut fan = self.fan_speed.lock();
-                *fan = if mqtt_value == "ON" {
-                    if *fan == 0 { 1 } else { *fan }
+                let cur_fan = *self.fan_speed.lock();
+                let cur_light = *self.light_level.lock();
+                let next_fan = if mqtt_value == "ON" {
+                    if cur_fan == 0 { 1 } else { cur_fan }
                 } else {
                     0
                 };
-                drop(fan);
-                self.send_hood_command();
+                self.send_hood_command(next_fan, cur_light);
             }
             "fan_speed" => {
                 let Some(v) = js::number(mqtt_value).filter(|v| v.is_finite()) else {
                     return;
                 };
-                *self.fan_speed.lock() =
-                    v.round().clamp(0.0, f64::from(self.max_fan_speed)) as u8;
-                self.send_hood_command();
+                let cur_light = *self.light_level.lock();
+                let next_fan = v.round().clamp(0.0, f64::from(self.max_fan_speed)) as u8;
+                self.send_hood_command(next_fan, cur_light);
             }
             "light_power" => {
-                let mut light = self.light_level.lock();
-                *light = if mqtt_value == "ON" {
-                    if *light == 0 { 1 } else { *light }
+                let cur_fan = *self.fan_speed.lock();
+                let cur_light = *self.light_level.lock();
+                let next_light = if mqtt_value == "ON" {
+                    if cur_light == 0 { 1 } else { cur_light }
                 } else {
                     0
                 };
-                drop(light);
-                self.send_hood_command();
+                self.send_hood_command(cur_fan, next_light);
             }
             "light_level" => {
                 let Some(v) = js::number(mqtt_value).filter(|v| v.is_finite()) else {
                     return;
                 };
-                *self.light_level.lock() = v.round().clamp(0.0, 2.0) as u8;
-                self.send_hood_command();
+                let cur_fan = *self.fan_speed.lock();
+                let next_light = v.round().clamp(0.0, 2.0) as u8;
+                self.send_hood_command(cur_fan, next_light);
             }
             "clock_sync" if mqtt_value == "PRESS" => {
                 let now = chrono::Local::now();
@@ -542,6 +552,39 @@ mod tests {
         assert_eq!(
             hex_encode(&thinq.outbox()[0]),
             "AA0EF043220400000101808046BB"
+        );
+    }
+
+    #[test]
+    fn commands_that_would_not_change_reported_hood_state_are_not_sent() {
+        let (_, thinq, dev) = make();
+        feed(&thinq, SAMPLE_INITIAL_OFF);
+        thinq.reset_recorder();
+        dev.set_property("light_power", "OFF");
+        dev.set_property("fan_power", "OFF");
+        dev.set_property("fan_speed", "0");
+        assert_eq!(thinq.outbox().len(), 0);
+
+        feed(&thinq, SAMPLE_LIGHT_LOW);
+        thinq.reset_recorder();
+        dev.set_property("light_power", "ON");
+        dev.set_property("light_level", "1");
+        assert_eq!(thinq.outbox().len(), 0);
+    }
+
+    #[test]
+    fn brightness_change_followed_by_on_sends_single_command() {
+        // HA's default on_command_type publishes light_level, then light_power ON.
+        let (_, thinq, dev) = make();
+        feed(&thinq, SAMPLE_LIGHT_LOW);
+        thinq.reset_recorder();
+
+        dev.set_property("light_level", "2");
+        dev.set_property("light_power", "ON");
+        assert_eq!(thinq.outbox().len(), 1);
+        assert_eq!(
+            hex_encode(&thinq.outbox()[0]),
+            "AA0EF043220400000102808041BB"
         );
     }
 

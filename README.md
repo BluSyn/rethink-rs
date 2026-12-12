@@ -53,7 +53,7 @@ An alias is the same handler, not a second implementation. Where one alias drops
 | `DHUM_056905_WW` | MD19GQGE0 dehumidifier | Humidifier, fan speed, current humidity, ionizer, UV nano, and bucket. |
 | `DHUM_231006_WW` | Dehumidifier, protocolVer 7 | The DHUM_056905 map with this model's own mode and fan codes. |
 | `HUM_056905_WW` | PuriCare humidifier | Power, mode, fan, target humidity, night, sleep, and auto. |
-| `AIR_910604_WW` | AS309DWA air purifier | Power, mode, and fan. Room temperature and humidity are not published. |
+| `AIR_910604_WW` | AS309DWA / PuriCare 360 HIT air purifier | Power, mode (dynamic HIT `clean`/`sleep` set), fan speed range + `auto` preset, booster fan, rotation, indicator, sanitization, and sleep timer. Room temperature and humidity are not published. |
 | `VENT_725601_WW`, `VENT_725601`, `Z-H0151B2SR` | Heat-recovery ventilator. The last two ids are aliases. | One fan entity for power, speed, and preset, plus CO2 and particulate readings. |
 | `WHT_056905_WW` | WH27S / APHWC801M heat-pump water heater | Water-heater climate (heat pump, eco, performance, off), power draw, and hot water remaining. |
 | `1WPU4CIGCR__2` | PuriCare water purifier (ATOM-U) | Read-only state and dispense totals. |
@@ -72,17 +72,17 @@ An alias is the same handler, not a second implementation. Where one alias drops
 | `2REF11EII__M2`, `2REF12EII_N_2` | LMXS28626S, and GC-L228FTL1 for the alias | Setpoints from the model-JSON maps (with `2REF12EII_N_2`'s own Celsius/Fahrenheit tables). This handler does not ack the appliance. |
 | `2REF12EICD__2` | Unknown | 26-byte status with nonlinear Celsius tables, 41-byte `F0 17` writes, Ice Plus, Sabbath, Smart Learner, and Craft Ice. |
 | `2REF12EICDA_2` | Unknown | 26-byte status with nonlinear Celsius tables, linear Fahrenheit, Ice Plus, Sabbath, display lock, Craft Ice (`3 balls` / `6 balls`), and 41-byte `F0 17` writes. |
-| `2REF12EII_P_2` | GML844 slim multi-door | Fridge and freezer setpoints with this model's own formulas. |
+| `2REF12EII_P_2` | GF-L570PL / GML844PZKZ | The `2REF11EII__M2` handler with native 6..0 °C / -16..-24 °C tables, settable Pure N Fresh `Off`, Express Freeze, Smart Grid, water filter, and per-compartment `10 A8` doors. |
 | `2REF12EJDD__2` | LRFDS3006D | 18-byte status with model-JSON temperature maps, Ice Plus, Smart Grid, Sabbath Mode, door, and water/fresh-air filter health. |
 | `2REFT1DIC4P_U` | GF-V700BSLC | Setpoints, express freeze, and Craft Ice. |
 | `2REFTBDII4P_U` | GF-L500MBL | Setpoints. A temperature write also sets the unit byte. |
 | `2RES1VE41PFA2` | T20_VS4M side-by-side | Setpoints, express freeze, Sabbath mode, water filter health, and per-door `10 A8` events. |
 | `2RES1VE61NFA2` | GSJV70PZTE | Fridge and freezer setpoints, express cool, and express freeze. |
 | `2RES1VE61PFA2` | GC-L257SLP | Setpoints, express cool, express freeze, Smart Learner, water filter status, and per-door `10 A8` events. |
-| `2REB1GLVB1__2` | GSB470BASZ | Setpoints, express cool, express freeze, and eco friendly. |
+| `2REB1GLVB1__2` | GA-B509CMUM / GBB62PZ5CN1 | Setpoints, express cool, express freeze, and eco friendly. |
 | `2REBGLUB_2P__` | GBBSJ2CCEP | Setpoints, Super Cool, Vacation, Fresh Converter, door counts, energy, and night view. |
 | `2REBGLUBD1P_A` | GBBSJ11ESW | Setpoints, Super Freeze, Vacation, and Super Cool. Only the fridge door is reported. |
-| `2RES1VE600FWC`, `2RES1VE61NFWA`, `2RES1VE61NFWC` | GA-B509CMUM, GSX961MCCZ, and GSL761MCXV for the aliases | Setpoints and express freeze. Only `2RES1VE61NFWA` publishes Pure N Fresh filter health; only `2RES1VE61NFWC` publishes separate fridge and freezer doors (`10 A8`). |
+| `2RES1VE600FWC`, `2RES1VE61NFWA`, `2RES1VE61NFWC` | GSB470BASZ, GSX961MCCZ, and GSL761MCXV for the aliases | Setpoints and express freeze. Only `2RES1VE61NFWA` publishes Pure N Fresh filter health; only `2RES1VE61NFWC` publishes separate fridge and freezer doors (`10 A8`). |
 
 ### Washing machines
 
@@ -117,7 +117,7 @@ An alias is the same handler, not a second implementation. Where one alias drops
 | `FAFXU25006` | WM5800HVA | Read-only 72-byte status. |
 | `FAFXU22007` | WM6700HBA | 51-byte enveloped status, door/completion events, ezDispense telemetry, and serialized `F0 E5` / `F0 24` controls. |
 | `T1789EFH_F`, `T1872EFHU_F` | WT7300CW, and WT7800CV for the alias | Course, options, power off, pause, and start from the marker-led record. Stale `0xE2` snapshots are ignored. |
-| `T17A1EFHU_F` | WT7305CV / WT7305CW | Course, delay, extra rinses, pause, and power off. Smart-course defaults come from this model's modelJSON. |
+| `T17A1EFHU_F` | WT7305CV / WT7305CW | Course (with panel defaults), delay (including `FF FF` resume), extra rinses, pause, power off, Start Tub Clean, Add Garment, initial time, tub-clean count, and cycle energy (enveloped and plain `20 EB`/`20 EC`). |
 | `TLVE5BB` | WT21BWV6 | Read-only 50-byte status. |
 | `TLXA5CFPH` | WTX5-12W top-loader | Read-only 67-byte enveloped status, course, wash time, water level, and lid lock. |
 | `MI2U7B` | SideKick pedestal washer | Course, state, and drawer. Writes wait for a fresh powered-on report. |
