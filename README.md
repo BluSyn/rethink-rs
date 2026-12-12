@@ -68,6 +68,8 @@ An alias is the same handler, not a second implementation. Where one alias drops
 | `2REF11EICT__4` | LRYXC2606S | The EIDG controls, plus Craft Ice and the ice-maker states. Sabbath schedule is left out. |
 | `2REF11EID___2` | LFXC22526S (ThinQ1) | ThinQ1 15-byte status, model-JSON setpoint tables, dynamic optional entities (Ice Plus, air/water filters, Smart Saving, Sabbath), and `ControlData` writes. |
 | `2REF11EICDX_2` | LHFS28XBS | Nonlinear Celsius and linear Fahrenheit setpoints, Ice Plus, Craft Ice, Sabbath, Smart Learner, Smart Grid, water filter, and per-door events. |
+| `2REF11EBIR__4` | LF21G6200S | 65-byte status, model-JSON F/C setpoints, Ice Plus, Sabbath, Smart Learner, Smart Grid, water filter (with reset), sounds, door usage, and energy. |
+| `2REF11EBIAX_4` | LF30S8210S | Read-only 97-byte status: Fahrenheit setpoints, Full-Convert Drawer, door, Ice Plus, panel lock, and Cubed Ice. |
 | `2REF11EBIVPC4` | Unknown | Celsius setpoints in this model's raw units, door, express freeze, and Shabbat. |
 | `2REF11EII__M2`, `2REF12EII_N_2` | LMXS28626S, and GC-L228FTL1 for the alias | Setpoints from the model-JSON maps (with `2REF12EII_N_2`'s own Celsius/Fahrenheit tables). This handler does not ack the appliance. |
 | `2REF12EICD__2` | Unknown | 26-byte status with nonlinear Celsius tables, 41-byte `F0 17` writes, Ice Plus, Sabbath, Smart Learner, and Craft Ice. |
@@ -78,6 +80,7 @@ An alias is the same handler, not a second implementation. Where one alias drops
 | `2REFTBDII4P_U` | GF-L500MBL | Setpoints. A temperature write also sets the unit byte. |
 | `2RES1VE41PFA2` | T20_VS4M side-by-side | Setpoints, express freeze, Sabbath mode, water filter health, and per-door `10 A8` events. |
 | `2RES1VE61NFA2` | GSJV70PZTE | Fridge and freezer setpoints, express cool, and express freeze. |
+| `2RES2VE61NFA2` | GS-L6104EV | Read-only 95-byte status: setpoints, door, summed 15-minute energy, and door usage totals. |
 | `2RES1VE61PFA2` | GC-L257SLP | Setpoints, express cool, express freeze, Smart Learner, water filter status, and per-door `10 A8` events. |
 | `2REB1GLVB1__2` | GA-B509CMUM / GBB62PZ5CN1 | Setpoints, express cool, express freeze, and eco friendly. |
 | `2REBGLUB_2P__` | GBBSJ2CCEP | Setpoints, Super Cool, Vacation, Fresh Converter, door counts, energy, and night view. |
