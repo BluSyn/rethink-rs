@@ -36,7 +36,7 @@ const OPT2_RINSE_SPIN: u8 = 0x20;
 const STATE_OFF: u8 = 0;
 const STATE_END: u8 = 16;
 
-const STATES: &[(u8, &str)] = &[
+pub(crate) const STATES: &[(u8, &str)] = &[
     (0, "Off"),
     (1, "Standby"),
     (27, "Standby"),
@@ -58,7 +58,7 @@ const STATES: &[(u8, &str)] = &[
     (23, "Error"),
 ];
 
-const COURSES: &[(u8, &str)] = &[
+pub(crate) const COURSES: &[(u8, &str)] = &[
     (0x05, "Allergiene"),
     (0x0d, "Bedding"),
     (0x16, "Delicates"),
@@ -75,7 +75,7 @@ const COURSES: &[(u8, &str)] = &[
     (0xff, "Downloaded"),
 ];
 
-const SOIL: &[(u8, &str)] = &[
+pub(crate) const SOIL: &[(u8, &str)] = &[
     (1, "Light"),
     (2, "Light/Normal"),
     (3, "Normal"),
@@ -83,7 +83,7 @@ const SOIL: &[(u8, &str)] = &[
     (5, "Heavy"),
 ];
 
-const TEMP: &[(u8, &str)] = &[
+pub(crate) const TEMP: &[(u8, &str)] = &[
     (13, "Tap Cold"),
     (14, "Cold"),
     (15, "Eco Warm"),
@@ -93,9 +93,9 @@ const TEMP: &[(u8, &str)] = &[
     (19, "Extra Hot"),
 ];
 
-const RINSE: &[(u8, &str)] = &[(14, "Normal"), (15, "Plus"), (16, "Plus 2"), (17, "Plus 3")];
+pub(crate) const RINSE: &[(u8, &str)] = &[(14, "Normal"), (15, "Plus"), (16, "Plus 2"), (17, "Plus 3")];
 
-const SPIN: &[(u8, &str)] = &[
+pub(crate) const SPIN: &[(u8, &str)] = &[
     (12, "No Spin"),
     (13, "Low"),
     (14, "Medium"),
@@ -104,9 +104,9 @@ const SPIN: &[(u8, &str)] = &[
 ];
 
 // Options order as upstream publishes it: JavaScript lists integer-like keys first.
-const BUZZER: &[(u8, &str)] = &[(1, "1"), (2, "2"), (3, "3"), (4, "4"), (0, "Off")];
+pub(crate) const BUZZER: &[(u8, &str)] = &[(1, "1"), (2, "2"), (3, "3"), (4, "4"), (0, "Off")];
 
-const ERRORS: &[(u8, &str)] = &[
+pub(crate) const ERRORS: &[(u8, &str)] = &[
     (2, "IE"),
     (3, "OE"),
     (4, "UE"),

@@ -98,9 +98,11 @@ An alias is the same handler, not a second implementation. Where one alias drops
 | `F_C__Y___W.A__QEUK`, `F_V7_Y___W.A__QEUK` | F4WV709P1, and WV5-1275W for the alias | 30-byte status (course, options, sleep, door lock), power/start/pause, and staged `F0 26` programme start. |
 | `F_V__Y___W.A__QEUK` | WV9-1409W | Course at its own offset. Start sends one `F0 26` with the settings held in HA. |
 | `G2V7_Y___W.B_2QEUK` | F2NX50S9TKC | Course, temperature, spin, and power, start, and pause. |
+| `N2V7_Y___W.B2_QEAP` | WX3-1208W | Strict-CRC 72-byte enveloped status, staged `Quick 14` / `Cotton` programmes, and availability-gated `F0 E5` controls. |
 | `VCDWL2QEUK` | F4X7511TWS | Read-only course and status. Power is off only when the status byte is 0. |
 | `VCCHL2QEUK` | WHX9016TLC washer/dryer | 71-byte enveloped status, dry level, door events, energy, and power/start/pause (`F0 A1` / `F0 E5`). |
 | `F_V__F___W.B_1QEUK`, `F_V__F___W.B_2QEUK`, `F_VA_F___W.B__QEUK`, `F_V7_F___W.B__QEUK` | FV1413H2B / FV1413H2BA, V9WD128H2B, Unknown, and CV5012PC4A. The last three ids are aliases. | Course, spin, temperature, dry mode, downloaded cycle, energy, and power/start/pause, including enveloped `0x20` status. |
+| `F_V7_F___W.B_2QEUK` | CV50V6S2EE washer/dryer | 32-byte status (course, temp, spin, soil, rinse, drying, locks, energy) and power, start, and pause. |
 | `F_V__F___W.B__QEUK` | CV9011EC4 washer/dryer | The `F_V__F___W.B_1QEUK` handler with enveloped `0x20` status and `Cotton+` at code `0x04`. |
 | `F_VB_F___W.B_2QEUK` | CV74J7S2QA washer/dryer | Course plus eco hybrid, prewash, and steam. Power, start, and pause. |
 | `F_V__F___W.B__ECON` | CV9014WC2 washer/dryer | Staged course (spin, temperature, rinse, dry, delay) then start. |
@@ -109,6 +111,7 @@ An alias is the same handler, not a second implementation. Where one alias drops
 | `Y_VB_Y___W.B32QEUK` | F14R76BSTA and F4W1175YW | The Y_V8 record plus ezDispense doses (settable for `run_programme`), the drawer, and both tank-low alerts. |
 | `Y_VB_F___W.B32QEUK` | F4DR711S2BA washer/dryer | The `Y_VB_Y___W.B32QEUK` handler plus drying mode, panel course defaults, detergent-empty alert, and tub / drying air temperatures. |
 | `V_V__F___W.B_2QEUK` | W4X1085NWH washer/dryer | Power, pause, and run programme. It does not resume a pause. |
+| `V_V__Y___W.B_2QEUK` | F4X1009NWB | The `F_V8_Y___W.B_2QEUK` handler with `auto_ack` enabled for 39-byte enveloped `0x20` status. |
 | `F3L2CYU__` | WM3900HBA | Read-only power, status, and course. |
 | `F3L7CYK5W_US_WIFI` | Unknown | Read-only status, course, child lock, rinse, initial time, and tub-clean count. |
 | `VIC2_799_US_FACTORY` | WM3500CW (ThinQ2) | Read-only `F3L7CYK5W_US_WIFI` layout with this model's courses, downloaded cycle name, error codes, and Fresh Care. |
@@ -119,8 +122,10 @@ An alias is the same handler, not a second implementation. Where one alias drops
 | `F24VDD` | Unknown | Course, spin, temperature, rinse, and reserve. Start and resume send the captured template. |
 | `FAFXU25006` | WM5800HVA | Read-only 72-byte status. |
 | `FAFXU22007` | WM6700HBA | 51-byte enveloped status, door/completion events, ezDispense telemetry, and serialized `F0 E5` / `F0 24` controls. |
+| `FATIU21019` | WM8980HVA | Read-only 48-byte enveloped status sharing `F3P3CYK2_` tables plus `Spin Only`, delay, options, energy, and AI DD. |
 | `T1789EFH_F`, `T1872EFHU_F` | WT7300CW, and WT7800CV for the alias | Course, options, power off, pause, and start from the marker-led record. Stale `0xE2` snapshots are ignored. |
 | `T17A1EFHU_F` | WT7305CV / WT7305CW | Course (with panel defaults), delay (including `FF FF` resume), extra rinses, pause, power off, Start Tub Clean, Add Garment, initial time, tub-clean count, and cycle energy (enveloped and plain `20 EB`/`20 EC`). |
+| `TLTU7CBP` | WT7400CV | The `T1789EFH_F` handler with 29-byte enveloped status, Cold Wash, `hours*256+min` initial time, Remote Start gating, and soak/delay/smart-course start packets. |
 | `TLVE5BB` | WT21BWV6 | Read-only 50-byte status. |
 | `TLXA5CFPH` | WTX5-12W top-loader | Read-only 67-byte enveloped status, course, wash time, water level, and lid lock. |
 | `MI2U7B` | SideKick pedestal washer | Course, state, and drawer. Writes wait for a fresh powered-on report. |

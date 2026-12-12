@@ -274,7 +274,16 @@ pub struct Device {
 
 impl Device {
     pub fn new(ha: Arc<dyn HaConnection>, thinq: Arc<dyn Thinq2Device>, meta: Metadata) -> Arc<Self> {
-        let core = AabbDeviceCore::new(ha, thinq.clone());
+        Self::with_auto_ack(ha, thinq, meta, false)
+    }
+
+    pub(crate) fn with_auto_ack(
+        ha: Arc<dyn HaConnection>,
+        thinq: Arc<dyn Thinq2Device>,
+        meta: Metadata,
+        auto_ack: bool,
+    ) -> Arc<Self> {
+        let core = AabbDeviceCore::with_auto_ack(ha, thinq.clone(), auto_ack);
 
         let mut base = default_config(&meta, Some(json!({"name": "LG Washer"})));
         install_components(&mut base, fy_base_components(crate::washer_common::FY_STEAM));

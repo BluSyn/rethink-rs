@@ -8,7 +8,9 @@
 
 use crate::device_trait::DeviceHandler;
 use crate::tl_us_washer_courses::{COURSES as COURSE, SMART_COURSES as SMART_COURSE};
-use rethink_core::device_base::{default_config, process_common_status, AabbDeviceCore};
+use rethink_core::device_base::{
+    default_config, process_common_status, process_enveloped_status, AabbDeviceCore,
+};
 use rethink_core::{HaConnection, Metadata, PropertyValue, Thinq2Device};
 use rethink_util::sync::Mutex;
 use serde_json::{json, Value};
@@ -17,21 +19,25 @@ use std::sync::Arc;
 
 const CLASS_BYTE: u8 = 0x20;
 const STATUS_LENGTH: usize = 27;
+const TLTU7CBP_RECORD_LEN: usize = 29;
 const STATUS_REQUEST: &[u8] = &[0xf0, 0xed, 0x11, 0x21, 0x01, 0x00, 0x00, 0x00, 0x18, 0x00];
 const CMD_PAUSE: &[u8] = &[0xf0, 0x24, 0x04, 0x01, 0x00];
 const CMD_POWER_OFF: &[u8] = &[0xf0, 0x24, 0x01, 0x01, 0x00];
 const PHASE_OFF: u8 = 0x00;
 const PHASE_PAUSED: u8 = 0x02;
+const PHASE_DELAYED: u8 = 0x09;
 const VERB_RESUME: u8 = 0x01;
 const VERB_START: u8 = 0x03;
 const FLAG_CHILD_LOCK: u8 = 0x01;
 const FLAG_DOOR_LOCK: u8 = 0x04;
+const FLAG_COLD_WASH: u8 = 0x20;
 const FLAG_TURBO_WASH: u8 = 0x40;
 const OPT2_EXTRA_RINSE: u8 = 0x01;
 const OPT2_WATER_PLUS: u8 = 0x02;
 const OPT2_STAIN_CARE: u8 = 0x08;
 const OPT2_SOAK: u8 = 0x20;
 const REMOTE_START_ON: u8 = 0x01;
+const CMD_DELAY_UNCHANGED: u8 = 0xff;
 
 const STATUS: &[(u8, &str)] = &[
     (0x00, "Off"),
@@ -115,9 +121,10 @@ fn components() -> HashMap<String, Value> {
 }
 
 /// Start/resume packet from the current record. Door-lock is cleared; opt2 is copied whole.
-fn start_command(rec: &[u8]) -> Vec<u8> {
-    let verb = if rec[1] == PHASE_PAUSED { VERB_RESUME } else { VERB_START };
-    vec![
+fn start_command(rec: &[u8], tltu7cbp: bool) -> Vec<u8> {
+    let resuming = rec[1] == PHASE_PAUSED;
+    let verb = if resuming { VERB_RESUME } else { VERB_START };
+    let mut cmd = vec![
         0xf0,
         0x26,
         rec[6],
@@ -135,24 +142,58 @@ fn start_command(rec: &[u8]) -> Vec<u8> {
         rec[15] & !FLAG_DOOR_LOCK,
         rec[16],
         verb,
-    ]
+    ];
+    if tltu7cbp && rec.len() >= 26 {
+        let keep_delay = resuming && rec[20] == PHASE_DELAYED;
+        if !resuming {
+            cmd[6] = rec[11] >> 1;
+        }
+        cmd[10] = rec[25];
+        cmd[11] = if keep_delay { CMD_DELAY_UNCHANGED } else { rec[13] };
+        cmd[12] = if keep_delay { CMD_DELAY_UNCHANGED } else { rec[14] };
+        cmd[13] = rec[21];
+    }
+    cmd
 }
 
 pub struct Device {
     core: Arc<AabbDeviceCore>,
+    tltu7cbp: bool,
     /// Marker-relative record (`rec[0] == 0x19`). Commands copy fields out of it.
     last_record: Mutex<Option<Vec<u8>>>,
 }
 
 impl Device {
     pub fn new(ha: Arc<dyn HaConnection>, thinq: Arc<dyn Thinq2Device>, meta: Metadata) -> Arc<Self> {
+        Self::with_variant(ha, thinq, meta, false)
+    }
+
+    pub(crate) fn with_variant(
+        ha: Arc<dyn HaConnection>,
+        thinq: Arc<dyn Thinq2Device>,
+        meta: Metadata,
+        tltu7cbp: bool,
+    ) -> Arc<Self> {
         let core = AabbDeviceCore::with_auto_ack(ha, thinq.clone(), true);
         let this = Arc::new(Self {
             core: core.clone(),
+            tltu7cbp,
             last_record: Mutex::new(None),
         });
         let mut config = default_config(&meta, Some(json!({"name": "LG Washer"})));
         config.components = components();
+        if tltu7cbp {
+            config.components.insert(
+                "cold_wash".into(),
+                json!({
+                    "platform": "binary_sensor",
+                    "unique_id": "$deviceid-cold_wash",
+                    "state_topic": "$this/cold_wash",
+                    "name": "Cold Wash",
+                    "icon": "mdi:snowflake",
+                }),
+            );
+        }
         core.set_config(config);
         let dev = this.clone();
         thinq.on_data(Box::new(move |data| {
@@ -164,7 +205,12 @@ impl Device {
     }
 
     fn process_aabb(&self, buf: &[u8]) {
-        if let Some(block) = process_common_status(buf, CLASS_BYTE, STATUS_LENGTH) {
+        let block = if self.tltu7cbp {
+            process_enveloped_status(buf, CLASS_BYTE, TLTU7CBP_RECORD_LEN)
+        } else {
+            process_common_status(buf, CLASS_BYTE, STATUS_LENGTH)
+        };
+        if let Some(block) = block {
             self.process_record(block);
         }
     }
@@ -178,18 +224,32 @@ impl Device {
         *self.last_record.lock() = Some(rec.to_vec());
         let phase = rec[1];
         let is_off = phase == PHASE_OFF;
+        let no_course = rec[6] == 0x00;
+        let no_time = is_off || no_course;
         self.core.publish_on_off("power", !is_off);
         self.core.publish_property("status", named(STATUS, phase).into());
-        let remain = if is_off { 0 } else { rec[2] as i64 * 60 + rec[3] as i64 };
-        let initial = if is_off { 0 } else { rec[4] as i64 * 60 + rec[5] as i64 };
+        let remain = if no_time { 0 } else { rec[2] as i64 * 60 + rec[3] as i64 };
+        let initial = if no_time {
+            0
+        } else {
+            let raw = rec[4] as i64 * 60 + rec[5] as i64;
+            if self.tltu7cbp {
+                (raw >> 8) * 60 + (raw & 0xff)
+            } else {
+                raw
+            }
+        };
         self.core.publish_property("remaining_time", PropertyValue::Int(remain));
         self.core.publish_property("initial_time", PropertyValue::Int(initial));
-        self.core.publish_property("course", named(COURSE, rec[6]).into());
+        self.core.publish_property(
+            "course",
+            if is_off { "Not selected" } else { named(COURSE, rec[6]) }.into(),
+        );
         self.core
             .publish_property("smart_course", named(SMART_COURSE, rec[21]).into());
         self.core
             .publish_property("downloaded_course", named(SMART_COURSE, rec[24]).into());
-        let delay = rec[13] as i64 * 60 + rec[14] as i64;
+        let delay = if is_off { 0 } else { rec[13] as i64 * 60 + rec[14] as i64 };
         self.core.publish_property("delay_wash", PropertyValue::Int(delay));
         let flags = rec[15];
         self.core.publish_on_off("child_lock", flags & FLAG_CHILD_LOCK != 0);
@@ -205,10 +265,20 @@ impl Device {
         self.core.publish_on_off("soak", opt2 & OPT2_SOAK != 0);
         self.core
             .publish_on_off("remote_start", rec[17] & REMOTE_START_ON != 0);
-        self.core.publish_property("soil", named(SOIL, rec[8]).into());
+        self.core.publish_property(
+            "soil",
+            if is_off { "Not selected" } else { named(SOIL, rec[8]) }.into(),
+        );
         let spin = if is_off { "Not selected" } else { named(SPIN, rec[9]) };
         self.core.publish_property("spin", spin.into());
-        self.core.publish_property("temp", named(TEMP, rec[10]).into());
+        self.core.publish_property(
+            "temp",
+            if is_off { "Not selected" } else { named(TEMP, rec[10]) }.into(),
+        );
+        if self.tltu7cbp {
+            self.core
+                .publish_on_off("cold_wash", !is_off && (flags & FLAG_COLD_WASH) != 0);
+        }
     }
 }
 
@@ -227,13 +297,18 @@ impl DeviceHandler for Device {
         let Some(rec) = rec else {
             return;
         };
-        if rec.len() < 17 {
+        if rec.len() < 18 {
             return;
         }
         match prop {
             "pause" => self.core.send(CMD_PAUSE),
             "power_off" => self.core.send(CMD_POWER_OFF),
-            "start" => self.core.send(&start_command(&rec)),
+            "start" => {
+                if self.tltu7cbp && (rec[17] & REMOTE_START_ON) == 0 {
+                    return;
+                }
+                self.core.send(&start_command(&rec, self.tltu7cbp));
+            }
             _ => {}
         }
     }
