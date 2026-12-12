@@ -144,9 +144,10 @@ An alias is the same handler, not a second implementation. Where one alias drops
 | `RV13B6AM_D_US_WIFI` | DLE3500W | Read-only `RV13B6ES_D_US_WIFI` layout with this model's courses, downloaded cycle name, Time Dry setting, and Flow Sense; omits Reduce Static, Damp Dry Signal, Turbo Steam, and load items. |
 | `RV13D4ASJW_D_US` | DLEX4000W | Course, Time Dry, and AI. Writes need Remote Start. |
 | `RV13D5JSD_D_US` | DLEX4200B | Read-only status except a power-off button. Completion stays latched through power-off. |
-| `BDH_D30007_US` | DLHC5502V | Read-only course, dry level, eco hybrid, and the newer error table. |
+| `BDH_D30007_US`, `BDH_VI2105_US` | DLHC5502V, and DLHC4002 for the alias | Course, dry level, eco hybrid, control lock, error table, and `F0 E5` power/start/pause/resume/cycle/download controls. `BDH_VI2105_US` uses the non-digital-dial courses, ten download cycles, and a binary buzzer sensor. |
 | `BDH_HI2103_EU` | RH18U8AVCW | 42-byte status with EU courses, downloaded cycles, staged settings, and `F0 E5` power/pause/resume/start/download controls. |
 | `BDVG_FX0003_US` | DLEX6700B | 42-byte enveloped status, door/power/completion events, and serialized `F0 E5` course, bundle, and settings controls. |
+| `UDV_TI4441_US` | DLEX8980V | Read-only 29-byte status (course, dry level, temperature, Time Dry, More/Less Time, TurboSteam, AI, options); error entities are withheld. |
 | `RH10V9_CH` | Unknown heat-pump dryer | Read-only phase, live remaining minutes, and course. |
 | `RH16_T_KR` | RH16VT | Course start with reserve hours, and the ten captured download courses. |
 | `RC90U2_WW`, `RC90V9_WW`, `RC90V9_AUS` | RC9DN9029, RC91V9EV2Q, and DVH9-09B. The last two are aliases. The same `RC90U2_WW` id on ThinQ1 is `rc90u2_ww_t1`. | Course, dry level, eco hybrid, self cleaning, power, and pause, on both the AABB handler and the ThinQ1 adapter. |
@@ -202,7 +203,7 @@ An alias is the same handler, not a second implementation. Where one alias drops
 
 ### Not yet supported
 
-As of upstream master `e7e2f378dd6a241cf18f8adefe483ed98e593125` (fetched 2026-11-30) and the open-PR search `repo:anszom/rethink is:pr is:open` (99 PRs that day) on [anszom/rethink](https://github.com/anszom/rethink), every ThinQ `modelId` named by upstream master or open pull requests is registered in the tables above.
+As of upstream master `d63025a1eea283568a486d63f59d1a28e1e56781` (fetched 2026-12-12) and the open-PR search `repo:anszom/rethink is:pr is:open` (106 PRs that day) on [anszom/rethink](https://github.com/anszom/rethink), every ThinQ `modelId` named by upstream master or open pull requests is registered in the tables above.
 
 Unlisted appliances can still be used in **bridge mode** (no HA translation). For new devices or gaps, contribute **upstream**, not here.
 

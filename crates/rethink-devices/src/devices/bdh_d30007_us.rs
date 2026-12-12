@@ -43,6 +43,7 @@ const OPT1_DRUM_LIGHT: u8 = 0x20;
 const OPT1_DAMP_DRY_SIGNAL: u8 = 0x40;
 const OPT2_OFFSET: usize = 26;
 const OPT2_DETECT_LOAD: u8 = 0x04;
+const OPT2_CONTROL_LOCK: u8 = 0x10;
 const OPT2_REMOTE_START: u8 = 0x40;
 const OPT2_CONDENSER_CLEAN: u8 = 0x20;
 const OPT3_OFFSET: usize = 27;
@@ -272,25 +273,132 @@ pub(crate) const ERROR_OPTS: &[&str] = &[
 // Options order as upstream publishes it: JavaScript lists integer-like keys first.
 const BUZZER_OPTS: &[&str] = &["1","2","3","4","Off"];
 
-pub struct Device { core: Arc<AabbDeviceCore> }
+const COURSE_NO_DIGITAL_DIAL: &[(u8, &str)] = &[
+    (2, "Towels"),
+    (4, "Bedding"),
+    (5, "Perm Press"),
+    (7, "Normal"),
+    (9, "Small Load"),
+    (10, "Delicates"),
+    (16, "Power Dry"),
+    (17, "Heavy Duty"),
+    (18, "Condenser Care"),
+    (19, "Drum Care"),
+    (21, "Dry Time"),
+    (44, "AI Dry"),
+    (45, "Silent Dry"),
+    (46, "Shrinkage Relief"),
+    (255, "Downloaded cycle"),
+];
+
+const DOWNLOAD_COURSES_DIGITAL: &[(&str, u8, &str)] = &[
+    ("Rack Dry", 140, "f0e5000201ff090b8c0aff0c0c1f011e0034003f000f0070001e"),
+    ("Wrinkle Prevention", 114, "f0e5000201ff090b720aff0c071f021e0334003f000f01700000"),
+];
+
+const DOWNLOAD_COURSES_NO_DIGITAL_DIAL: &[(&str, u8, &str)] = &[
+    ("Active Wear", 129, "f0e5000201ff090b810aff0c081f011e0034003f000f00700000"),
+    ("Air Dry", 147, "f0e5000201ff090b930aff0c0d1f001e0034003f000f0070001e"),
+    ("Bedding Refresh", 127, "f0e5000201ff090b7f0aff0c0f1f021e0034003f000f00700000"),
+    ("Down Jacket Refresh", 149, "f0e5000201ff090b950aff0c141f031e0034003f000f00700000"),
+    ("Easy Ironing", 110, "f0e5000201ff090b6e0aff0c331f031e0034003f000f00700000"),
+    ("Outerwear Refresh", 119, "f0e5000201ff090b770aff0c161f031e0034003f000f00700000"),
+    ("Quick Dry", 101, "f0e5000201ff090b650aff0c171f021e0034003f000f00700000"),
+    ("Rack Dry", 140, "f0e5000201ff090b8c0aff0c0c1f011e0034003f000f0070001e"),
+    ("Rainy Days", 105, "f0e5000201ff090b690aff0c0e1f031e0034003f000f00700000"),
+    ("Wrinkle Prevention", 114, "f0e5000201ff090b720aff0c071f021e0334003f000f01700000"),
+];
+
+fn course_name_for(has_digital_dial: bool, c: u8) -> Option<&'static str> {
+    if has_digital_dial {
+        course_name(c)
+    } else {
+        COURSE_NO_DIGITAL_DIAL
+            .iter()
+            .find(|(code, _)| *code == c)
+            .map(|(_, n)| *n)
+    }
+}
+
+fn course_code_for(has_digital_dial: bool, name: &str) -> Option<u8> {
+    if has_digital_dial {
+        (0u8..=255).find(|&c| course_name(c) == Some(name) || (c == 5 && name == "Perm Press"))
+    } else {
+        COURSE_NO_DIGITAL_DIAL
+            .iter()
+            .find(|(_, n)| *n == name)
+            .map(|(code, _)| *code)
+    }
+}
+
+fn download_name_for(has_digital_dial: bool, c: u8) -> Option<&'static str> {
+    if has_digital_dial {
+        download_name(c)
+    } else if c == 0 {
+        Some("None")
+    } else {
+        DOWNLOAD_COURSES_NO_DIGITAL_DIAL
+            .iter()
+            .find(|(_, code, _)| *code == c)
+            .map(|(n, _, _)| *n)
+    }
+}
+
+pub struct Device {
+    core: Arc<AabbDeviceCore>,
+    has_digital_dial: bool,
+}
 impl Device {
     pub fn new(ha: Arc<dyn HaConnection>, thinq: Arc<dyn Thinq2Device>, meta: Metadata) -> Arc<Self> {
         // Unacked, this dryer repeats most frames ten times, 1.5 s apart.
         let core = AabbDeviceCore::with_auto_ack(ha, thinq.clone(), true);
+        let has_digital_dial = meta.model_id != "BDH_VI2105_US";
+        let course_opts: Vec<&str> = if has_digital_dial {
+            COURSE_OPTS.to_vec()
+        } else {
+            COURSE_NO_DIGITAL_DIAL.iter().map(|(_, n)| *n).collect()
+        };
+        let dl_sensor_opts: Vec<&str> = if has_digital_dial {
+            DOWNLOAD_OPTS.to_vec()
+        } else {
+            std::iter::once("None")
+                .chain(DOWNLOAD_COURSES_NO_DIGITAL_DIAL.iter().map(|(n, _, _)| *n))
+                .collect()
+        };
+        let dl_select_opts: Vec<&str> = std::iter::once("unknown")
+            .chain(
+                if has_digital_dial {
+                    DOWNLOAD_COURSES_DIGITAL
+                } else {
+                    DOWNLOAD_COURSES_NO_DIGITAL_DIAL
+                }
+                .iter()
+                .map(|(n, _, _)| *n),
+            )
+            .collect();
+        let start_cycle_opts: Vec<&str> = std::iter::once("unknown")
+            .chain(course_opts.iter().copied())
+            .collect();
+        let buzzer_comp = if has_digital_dial {
+            json!({"platform":"sensor","unique_id":"$deviceid-buzzer","state_topic":"$this/buzzer","name":"Buzzer","icon":"mdi:volume-high","device_class":"enum","options":BUZZER_OPTS,"entity_category":"diagnostic"})
+        } else {
+            json!({"platform":"binary_sensor","unique_id":"$deviceid-buzzer","state_topic":"$this/buzzer","name":"Buzzer","icon":"mdi:volume-high","entity_category":"diagnostic"})
+        };
+
         let mut cfg = default_config(&meta, Some(json!({"name": "LG Dryer"})));
         cfg.components = [
             ("power".into(), json!({"platform":"binary_sensor","unique_id":"$deviceid-power","state_topic":"$this/power","name":"Power","icon":"mdi:tumble-dryer","device_class":"running"})),
             ("status".into(), json!({"platform":"sensor","unique_id":"$deviceid-status","state_topic":"$this/status","name":"Status","icon":"mdi:state-machine","device_class":"enum","options":STATE_OPTS})),
             ("error".into(), json!({"platform":"binary_sensor","unique_id":"$deviceid-error","state_topic":"$this/error","name":"Error","icon":"mdi:check-circle","device_class":"problem","entity_category":"diagnostic"})),
             ("error_message".into(), json!({"platform":"sensor","unique_id":"$deviceid-error-message","state_topic":"$this/error_message","name":"Error message","icon":"mdi:alert-circle-outline","device_class":"enum","entity_category":"diagnostic","options":ERROR_OPTS})),
-            ("download_course".into(), json!({"platform":"sensor","unique_id":"$deviceid-download_course","state_topic":"$this/download_course","name":"Downloaded cycle","icon":"mdi:cloud-download-outline","device_class":"enum","options":DOWNLOAD_OPTS,"entity_category":"diagnostic"})),
-            ("course".into(), json!({"platform":"sensor","unique_id":"$deviceid-course","state_topic":"$this/course","name":"Course","icon":"mdi:pin-outline","device_class":"enum","options":COURSE_OPTS})),
+            ("download_course".into(), json!({"platform":"sensor","unique_id":"$deviceid-download_course","state_topic":"$this/download_course","name":"Downloaded cycle","icon":"mdi:cloud-download-outline","device_class":"enum","options":dl_sensor_opts,"entity_category":"diagnostic"})),
+            ("course".into(), json!({"platform":"sensor","unique_id":"$deviceid-course","state_topic":"$this/course","name":"Course","icon":"mdi:pin-outline","device_class":"enum","options":course_opts})),
             ("remaining_time".into(), json!({"platform":"sensor","unique_id":"$deviceid-remaining_time","state_topic":"$this/remaining_time","name":"Remaining time","icon":"mdi:timer-outline","device_class":"duration","unit_of_measurement":"min"})),
             ("initial_time".into(), json!({"platform":"sensor","unique_id":"$deviceid-initial_time","state_topic":"$this/initial_time","name":"Initial time estimate","icon":"mdi:clock-outline","device_class":"duration","unit_of_measurement":"min","entity_category":"diagnostic"})),
             ("energy".into(), json!({"platform":"sensor","unique_id":"$deviceid-energy","state_topic":"$this/energy","name":"Energy","icon":"mdi:lightning-bolt","device_class":"energy","unit_of_measurement":"Wh","state_class":"total_increasing"})),
             ("dry_level".into(), json!({"platform":"sensor","unique_id":"$deviceid-dry_level","state_topic":"$this/dry_level","name":"Dry level","icon":"mdi:water-percent","device_class":"enum","options":DRY_LEVEL_OPTS})),
             ("eco_hybrid".into(), json!({"platform":"sensor","unique_id":"$deviceid-eco_hybrid","state_topic":"$this/eco_hybrid","name":"Eco Hybrid","icon":"mdi:leaf","device_class":"enum","options":ECO_OPTS})),
-            ("buzzer".into(), json!({"platform":"sensor","unique_id":"$deviceid-buzzer","state_topic":"$this/buzzer","name":"Buzzer","icon":"mdi:volume-high","device_class":"enum","options":BUZZER_OPTS,"entity_category":"diagnostic"})),
+            ("buzzer".into(), buzzer_comp),
             ("wrinkle_care".into(), json!({"platform":"binary_sensor","unique_id":"$deviceid-wrinkle_care","state_topic":"$this/wrinkle_care","name":"Wrinkle Care","icon":"mdi:tshirt-crew-outline"})),
             ("damp_dry_signal".into(), json!({"platform":"binary_sensor","unique_id":"$deviceid-damp_dry_signal","state_topic":"$this/damp_dry_signal","name":"Damp Dry Signal","icon":"mdi:water-alert-outline"})),
             ("detect_load".into(), json!({"platform":"binary_sensor","unique_id":"$deviceid-detect_load","state_topic":"$this/detect_load","name":"Detect load","icon":"mdi:scale"})),
@@ -299,9 +407,17 @@ impl Device {
             ("condenser_clean".into(), json!({"platform":"binary_sensor","unique_id":"$deviceid-condenser_clean","state_topic":"$this/condenser_clean","name":"Condenser clean","icon":"mdi:air-filter"})),
             ("remote_start".into(), json!({"platform":"binary_sensor","unique_id":"$deviceid-remote_start","state_topic":"$this/remote_start","name":"Remote start","icon":"mdi:cellphone-wireless","entity_category":"diagnostic"})),
             ("drum_light".into(), json!({"platform":"binary_sensor","unique_id":"$deviceid-drum_light","state_topic":"$this/drum_light","name":"Drum light","icon":"mdi:lightbulb","entity_category":"diagnostic"})),
+            ("control_lock".into(), json!({"platform":"binary_sensor","unique_id":"$deviceid-control_lock","state_topic":"$this/control_lock","name":"Control lock","icon":"mdi:account-lock"})),
+            ("power_off".into(), json!({"platform":"button","unique_id":"$deviceid-power_off","command_topic":"$this/power_off/set","payload_press":"","name":"Power off","icon":"mdi:power-off","availability":[{"topic":"$this/power","payload_available":"ON","payload_not_available":"OFF"}]})),
+            ("power_on".into(), json!({"platform":"button","unique_id":"$deviceid-power_on","command_topic":"$this/power_on/set","payload_press":"","name":"Power on","icon":"mdi:power","availability":[{"topic":"$this/power","payload_available":"OFF","payload_not_available":"ON"}]})),
+            ("start".into(), json!({"platform":"button","unique_id":"$deviceid-start","command_topic":"$this/start/set","payload_press":"","name":"Start (as dialed)","icon":"mdi:play","availability":[{"topic":"$this/remote_start","payload_available":"ON","payload_not_available":"OFF"}]})),
+            ("pause".into(), json!({"platform":"button","unique_id":"$deviceid-pause","command_topic":"$this/pause/set","payload_press":"","name":"Pause","icon":"mdi:pause-circle-outline"})),
+            ("resume".into(), json!({"platform":"button","unique_id":"$deviceid-resume","command_topic":"$this/resume/set","payload_press":"","name":"Resume","icon":"mdi:play-pause"})),
+            ("manage_download_cycle".into(), json!({"platform":"select","unique_id":"$deviceid-manage_download_cycle","command_topic":"$this/manage_download_cycle/set","state_topic":"$this/manage_download_cycle","name":"Manage Download Cycle","icon":"mdi:download-box-outline","options":dl_select_opts,"availability":[{"topic":"$this/power","payload_available":"ON","payload_not_available":"OFF"}]})),
+            ("start_cycle".into(), json!({"platform":"select","unique_id":"$deviceid-start_cycle","command_topic":"$this/start_cycle/set","state_topic":"$this/start_cycle","name":"Start Cycle","icon":"mdi:play-box-outline","options":start_cycle_opts,"availability":[{"topic":"$this/remote_start","payload_available":"ON","payload_not_available":"OFF"}]})),
         ].into_iter().collect();
         core.set_config(cfg);
-        let this = Arc::new(Self { core: core.clone() });
+        let this = Arc::new(Self { core: core.clone(), has_digital_dial });
         let t = this.clone();
         thinq.on_data(Box::new(move |data| {
             if let Some(inner) = t.core.process_data_envelope(data) { t.process_aabb(inner); }
@@ -327,11 +443,15 @@ impl Device {
         let error = rec[15];
         self.core.publish_property("error_message", named(error_name(error)));
         self.core.publish_on_off("error", error != 0);
-        self.core.publish_property("course", named(course_name(rec[COURSE_OFFSET])));
-        self.core.publish_property("download_course", named(download_name(rec[DOWNLOAD_COURSE_OFFSET])));
+        self.core.publish_property("course", named(course_name_for(self.has_digital_dial, rec[COURSE_OFFSET])));
+        self.core.publish_property("download_course", named(download_name_for(self.has_digital_dial, rec[DOWNLOAD_COURSE_OFFSET])));
         self.core.publish_property("dry_level", named(dry_level_name(rec[DRY_LEVEL_OFFSET])));
         self.core.publish_property("eco_hybrid", named(eco_name(rec[ECO_HYBRID_OFFSET])));
-        self.core.publish_property("buzzer", named(buzzer_name(rec[BUZZER_OFFSET])));
+        if self.has_digital_dial {
+            self.core.publish_property("buzzer", named(buzzer_name(rec[BUZZER_OFFSET])));
+        } else {
+            self.core.publish_on_off("buzzer", rec[BUZZER_OFFSET] != 0);
+        }
         self.core.publish_property("remaining_time", if is_off { 0 } else { be16(rec, REMAIN_TIME_OFFSET) }.into());
         self.core.publish_property("initial_time", if is_off { 0 } else { be16(rec, INITIAL_TIME_OFFSET) }.into());
         self.core.publish_property("energy", be16(rec, SPENT_POWER_OFFSET).into());
@@ -343,6 +463,7 @@ impl Device {
         self.core.publish_on_off("detect_load", o2 & OPT2_DETECT_LOAD != 0);
         self.core.publish_on_off("remote_start", o2 & OPT2_REMOTE_START != 0);
         self.core.publish_on_off("condenser_clean", o2 & OPT2_CONDENSER_CLEAN != 0);
+        self.core.publish_on_off("control_lock", o2 & OPT2_CONTROL_LOCK != 0);
         let o3 = rec[OPT3_OFFSET];
         self.core.publish_on_off("remote_maintain", o3 & OPT3_REMOTE_MAINTAIN != 0);
         self.core.publish_on_off("cycle_optimization", o3 & OPT3_CYCLE_OPTIMIZATION != 0);
@@ -352,7 +473,33 @@ impl DeviceHandler for Device {
     fn id(&self) -> &str { &self.core.id }
     fn start(&self) { self.core.send(&hex_decode(STATUS_QUERY)); }
     fn drop_device(&self) { self.core.drop_device(); }
-    fn set_property(&self, _p: &str, _v: &str) {}
+    fn set_property(&self, prop: &str, value: &str) {
+        match prop {
+            "power_on" => self.core.send(&hex_decode("f0e5000201ff010201")),
+            "power_off" => self.core.send(&hex_decode("f0e5000201ff010200")),
+            "start" => self.core.send(&hex_decode("f0e5000201ff010301")),
+            "pause" => self.core.send(&hex_decode("f0e5000201ff010302")),
+            "resume" => self.core.send(&hex_decode("f0e5000201ff010303")),
+            "manage_download_cycle" => {
+                let table = if self.has_digital_dial {
+                    DOWNLOAD_COURSES_DIGITAL
+                } else {
+                    DOWNLOAD_COURSES_NO_DIGITAL_DIAL
+                };
+                if let Some((_, _, pkt)) = table.iter().find(|(n, _, _)| *n == value) {
+                    self.core.send(&hex_decode(pkt));
+                    self.core.publish_property("manage_download_cycle", "unknown".into());
+                }
+            }
+            "start_cycle" => {
+                if let Some(course) = course_code_for(self.has_digital_dial, value) {
+                    self.core.send(&[0xf0, 0xe5, 0x00, 0x02, 0x01, 0xff, 0x02, 0x0a, course, 0x03, 0x01]);
+                    self.core.publish_property("start_cycle", "unknown".into());
+                }
+            }
+            _ => {}
+        }
+    }
     fn publish_config(&self) { self.core.republish_config(); }
 }
 pub fn create(ha: Arc<dyn HaConnection>, thinq: Arc<dyn Thinq2Device>, meta: Metadata) -> Arc<dyn DeviceHandler> {
@@ -702,9 +849,46 @@ mod tests {
     #[test]
     fn registry_is_not_an_alias_of_other_dryers() {
         let a = t2_factory("BDH_D30007_US").expect("BDH_D30007_US");
+        let a2 = t2_factory("BDH_VI2105_US").expect("BDH_VI2105_US");
         let b = t2_factory("RH10V9_CH").expect("RH10");
         let c = t2_factory("RV13B6BSD_D_US_WIFI").expect("RV13 dryer");
+        assert!(std::ptr::fn_addr_eq(a, a2));
         assert!(!std::ptr::fn_addr_eq(a, b));
         assert!(!std::ptr::fn_addr_eq(a, c));
+    }
+
+    #[test]
+    fn controls_and_bdh_vi2105_us_no_digital_dial_variant() {
+        let (ha, thinq, dev) = make();
+        thinq.reset_recorder();
+        dev.set_property("power_on", "");
+        dev.set_property("power_off", "");
+        dev.set_property("start", "");
+        dev.set_property("pause", "");
+        dev.set_property("resume", "");
+        dev.set_property("start_cycle", "Normal");
+        dev.set_property("manage_download_cycle", "Rack Dry");
+        let sent: Vec<String> = thinq.outbox().iter().map(|b| hex_encode(b)).collect();
+        assert_eq!(sent.len(), 7);
+        assert!(sent[0].contains("F0E5000201FF010201"));
+        assert!(sent[1].contains("F0E5000201FF010200"));
+        assert!(sent[2].contains("F0E5000201FF010301"));
+        assert!(sent[3].contains("F0E5000201FF010302"));
+        assert!(sent[4].contains("F0E5000201FF010303"));
+        assert!(sent[5].contains("F0E5000201FF020A070301"));
+        assert!(sent[6].contains("F0E5000201FF090B8C0AFF0C0C1F011E0034003F000F0070001E"));
+        expect(&ha, "start_cycle", "unknown");
+        expect(&ha, "manage_download_cycle", "unknown");
+
+        // BDH_VI2105_US (DLHC4002): binary buzzer, Dry Time course, 10 download cycles
+        let (ha2, thinq2, dev2) = make_t2("BDH_VI2105_US", Device::new);
+        let comps = ha2.device(DEVICE_ID).unwrap().config.unwrap().components;
+        assert_eq!(comps["buzzer"]["platform"], json!("binary_sensor"));
+        thinq2.emit_data(&hex_decode(TIME_DRY));
+        expect(&ha2, "course", "Dry Time");
+        expect(&ha2, "buzzer", "ON");
+        thinq2.reset_recorder();
+        dev2.set_property("manage_download_cycle", "Quick Dry");
+        assert!(hex_encode(&thinq2.outbox()[0]).contains("F0E5000201FF090B650AFF0C17"));
     }
 }

@@ -478,6 +478,7 @@ impl Device {
                 if let Some(course) = code_of(COURSES, mqtt_value) {
                     let delay_minutes = *self.delay_minutes.lock();
                     self.core.send(&config_start(course, delay_minutes));
+                    self.core.publish_property("start_course", UNARMED.into());
                 }
             }
             "delay" => {
@@ -771,6 +772,11 @@ fn components(has_turbo_wash: bool) -> HashMap<String, Value> {
                 "payload_press": "",
                 "name": "Start (as dialed)",
                 "icon": "mdi:play",
+                "availability": [{
+                    "topic": "$this/remote_start",
+                    "payload_available": "ON",
+                    "payload_not_available": "OFF",
+                }],
             }),
         ),
         (
@@ -813,9 +819,15 @@ fn components(has_turbo_wash: bool) -> HashMap<String, Value> {
                 "platform": "select",
                 "unique_id": "$deviceid-start_course",
                 "command_topic": "$this/start_course/set",
-                "options": START_COURSE_OPTIONS,
+                "state_topic": "$this/start_course",
+                "options": std::iter::once(UNARMED).chain(START_COURSE_OPTIONS.iter().copied()).collect::<Vec<_>>(),
                 "name": "Start course",
                 "icon": "mdi:play-box-outline",
+                "availability": [{
+                    "topic": "$this/remote_start",
+                    "payload_available": "ON",
+                    "payload_not_available": "OFF",
+                }],
             }),
         ),
         (
@@ -828,6 +840,11 @@ fn components(has_turbo_wash: bool) -> HashMap<String, Value> {
                 "options": specialty_options,
                 "name": "Specialty cycle (download)",
                 "icon": "mdi:download-box-outline",
+                "availability": [{
+                    "topic": "$this/power",
+                    "payload_available": "ON",
+                    "payload_not_available": "OFF",
+                }],
             }),
         ),
         (
