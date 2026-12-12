@@ -35,6 +35,7 @@ impl Device {
                 "modes": ["off", "cool", "fan_only", "heat"],
                 "fan_modes": ["low", "high"],
                 "swing_modes": ["on", "off"],
+                "preset_modes": ["eco"],
             }),
         );
 
@@ -103,21 +104,20 @@ impl Device {
             let core_w = core.clone();
             let mut mode = FieldDefinition::new("climate", "mode").with_id(0x1f9);
             mode.read_xform = Some(Box::new(move |raw| {
+                // Window units use mode 8 for Energy Saver (a cooling mode): show as cool + preset eco.
+                let preset = if raw == 8 { "eco" } else { "none" };
+                core_c
+                    .ha
+                    .publish_property(&core_c.id, "climate-preset_mode", preset.into());
                 if core_c.get_raw(0x1f7) == Some(0) {
                     return Some("off".into());
                 }
-                let modes2ha: [Option<&str>; 9] = [
-                    Some("cool"),
-                    None,
-                    Some("fan_only"),
-                    None,
-                    Some("heat"),
-                    None,
-                    None,
-                    None,
-                    None,
-                ];
-                modes2ha.get(raw as usize).and_then(|m| *m).map(|s| s.into())
+                match raw {
+                    0 | 8 => Some("cool".into()),
+                    2 => Some("fan_only".into()),
+                    4 => Some("heat".into()),
+                    _ => None,
+                }
             }));
             mode.write_xform = Some(Box::new(move |val| {
                 if val == "off" {
@@ -134,6 +134,29 @@ impl Device {
             }));
             mode.write_attach_static = Some(vec![0x1f7, 0x1fa, 0x1fe, 0x322]);
             core.add_field(config, mode, true);
+        }
+
+        // Energy Saver (mode 8) exposed as climate preset "eco" (upstream 5e56eb7).
+        {
+            let core_p = core.clone();
+            let mut preset = FieldDefinition::new("climate", "preset_mode");
+            preset.write_xform = Some(Box::new(move |val| {
+                if val == "eco" {
+                    core_p.set_raw(0x1f7, 1);
+                    core_p.set_raw(0x1f9, 8);
+                    let mut tlvs = vec![rethink_util::tlv::Tlv::new(0x1f9, 8)];
+                    for id in [0x1f7u16, 0x1fa, 0x1fe, 0x322] {
+                        if let Some(v) = core_p.get_raw(id) {
+                            tlvs.push(rethink_util::tlv::Tlv::new(id, v));
+                        }
+                    }
+                    core_p.send(&[1, 1, 2, 1, 1], &tlvs);
+                } else if core_p.get_raw(0x1f9) == Some(8) {
+                    core_p.set_property("climate-mode", "cool");
+                }
+                None
+            }));
+            core.add_field(config, preset, true);
         }
 
         core.add_field(
@@ -335,5 +358,40 @@ mod tests {
                 vec![(0x1f9, 4), (0x1f7, 1), (0x1fa, 2), (0x1fe, 44), (0x322, 0)],
             ]
         );
+    }
+
+    #[test]
+    fn energy_saver_mode_reads_as_cool_with_preset_eco_and_toggles_cleanly() {
+        let (ha, thinq, dev) = make_device(1);
+        dev.core.process_key_value(0x1f9, 8);
+        assert_eq!(
+            ha.get_property(DEVICE_ID, "climate", "mode_state"),
+            Some("cool".into())
+        );
+        assert_eq!(
+            ha.get_property(DEVICE_ID, "climate", "preset_mode_state"),
+            Some("eco".into())
+        );
+
+        thinq.reset_recorder();
+        ha.set_property(DEVICE_ID, "climate", "preset_mode_command", "none");
+        let last = sent_tlvs(&thinq).pop().unwrap();
+        assert!(last.contains(&(0x1f9, 0)), "leaving eco writes cool: {last:?}");
+
+        // Preset none in non-eco mode does nothing.
+        dev.core.process_key_value(0x1f9, 2);
+        assert_eq!(
+            ha.get_property(DEVICE_ID, "climate", "preset_mode_state"),
+            Some("none".into())
+        );
+        thinq.reset_recorder();
+        ha.set_property(DEVICE_ID, "climate", "preset_mode_command", "none");
+        assert!(thinq.outbox().is_empty());
+
+        // Preset eco writes mode 8 and powers on.
+        dev.set_raw(0x1f7, 0);
+        ha.set_property(DEVICE_ID, "climate", "preset_mode_command", "eco");
+        let last = sent_tlvs(&thinq).pop().unwrap();
+        assert!(last.contains(&(0x1f9, 8)) && last.contains(&(0x1f7, 1)));
     }
 }

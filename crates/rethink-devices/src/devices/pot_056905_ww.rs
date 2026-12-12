@@ -50,7 +50,76 @@ impl Device {
 
         this.add_fields(&mut config);
         core.set_config(config);
+
+        let t_vals = this.clone();
+        *core.on_values.lock() = Some(Box::new(move || t_vals.add_caps_sensors()));
         this
+    }
+
+    /// Expose LP1419IVSM energy (0x232) and mFilter (0x355/0x356) sensors when caps advertise them.
+    fn add_caps_sensors(&self) {
+        let Some(mut config) = self.core.config.lock().clone() else {
+            return;
+        };
+        let mut changed = false;
+
+        let accum = self.core.get_raw(0x2d5).unwrap_or(0);
+        if accum & 0x1 != 0
+            && self.core.get_raw(0x232).is_some()
+            && !config.components.contains_key("energy_total")
+        {
+            config.components.insert(
+                "energy_total".into(),
+                json!({
+                    "platform": "sensor",
+                    "unique_id": "$deviceid-energy_total",
+                    "name": "Energy",
+                    "device_class": "energy",
+                    "unit_of_measurement": "Wh",
+                    "state_class": "total_increasing",
+                }),
+            );
+            let f = FieldDefinition::new("energy_total", "")
+                .with_id(0x232)
+                .read_only();
+            self.core.add_field(&mut config, f, true);
+            changed = true;
+        }
+
+        let mfilter = self.core.get_raw(0x2f1).unwrap_or(0);
+        if mfilter & 0x201 != 0 {
+            for (tag, key, name) in [
+                (0x355u16, "filterremaining", "Filter remaining time"),
+                (0x356u16, "filterlife", "Filter life time"),
+            ] {
+                if self.core.get_raw(tag).is_some() && !config.components.contains_key(key) {
+                    config.components.insert(
+                        key.into(),
+                        json!({
+                            "platform": "sensor",
+                            "unique_id": format!("$deviceid-{key}"),
+                            "name": name,
+                            "icon": "mdi:air-filter",
+                            "device_class": "duration",
+                            "unit_of_measurement": "h",
+                            "entity_category": "diagnostic",
+                        }),
+                    );
+                    let f = FieldDefinition::new(key, "").with_id(tag).read_only();
+                    self.core.add_field(&mut config, f, true);
+                    changed = true;
+                }
+            }
+        }
+
+        if changed {
+            self.core.set_config(config);
+            for tag in [0x232u16, 0x355, 0x356] {
+                if let Some(v) = self.core.get_raw(tag) {
+                    self.core.process_key_value(tag, v);
+                }
+            }
+        }
     }
 
     fn add_fields(self: &Arc<Self>, config: &mut DeviceDiscovery) {
@@ -417,6 +486,55 @@ mod tests {
         let (_ha, thinq, dev) = make_device();
         assert_eq!(thinq.outbox().len(), 1);
         assert_eq!(hex_encode(&thinq.outbox()[0]), CAPS_REQUEST_HEX);
+        dev.drop_device();
+    }
+
+    // Live captures from an LP1419IVSM (fw 115100): ACCUMULATE_INDOOR (0x2d5) + MFILTER_1 (0x2f1).
+    const LP1419_CAPS: &str = "000004000000A70201F845B01011B047B09054B0C1B103B35010B4C7B541B543B6A0045BB6F0115100BD01B85020B8903CB8D020B9103CBC41BD47B5C0B61020B646B5C1B61032B646B5C2B61032B64646AC";
+    const LP1419_COOLING: &str = "000004000000A70204FB487E407DC17E867F502F7F9020C84086903986C08700884089408A10178A50538A8F8CA0013D8CD043ACE001F2D550D9D590FACAD066CB10B8CB8CCBCFCC106FCC90871B01C0C0AC40A121";
+    const LP1419_LATER: &str = "000004000000A70204C9487E407DC17E867F50317F9020C840868086D0388700884089408A102E8A50518A8F8CA0019B8CD025ACE00402D550D8D590FACAD056CB10A4CB8CCBCFCC1054CC908A1B01C0C0AC40F612";
+    const LP1419_OFF: &str = "000004000000A702043D437E407DC07E827F502F7F9032C85064868086C08700884089408A028A50568A808C808CC0ACD032D550D8D590FACAD085CB1094CB8CCBC0CC1089CC90871B00C0C0AC403AA6";
+
+    #[test]
+    fn lp1419_exposes_energy_and_mfilter_sensors_while_lp1022_omits_energy() {
+        let (ha_1022, _thinq, dev_1022) = build_ready();
+        let c1022 = ha_1022.device(DEVICE_ID).unwrap().config.unwrap().components;
+        assert!(!c1022.contains_key("energy_total"));
+        assert!(c1022.contains_key("filterremaining"));
+        assert!(c1022.contains_key("filterlife"));
+        dev_1022.drop_device();
+
+        let (ha, thinq, dev) = make_device();
+        thinq.emit_data(&hex_decode(LP1419_CAPS));
+        thinq.emit_data(&hex_decode(LP1419_COOLING));
+        assert_eq!(
+            ha.get_property(DEVICE_ID, "energy_total", "state"),
+            Some(PropertyValue::Int(317))
+        );
+        assert_eq!(
+            ha.get_property(DEVICE_ID, "filterremaining", "state"),
+            Some(PropertyValue::Int(217))
+        );
+        assert_eq!(
+            ha.get_property(DEVICE_ID, "filterlife", "state"),
+            Some(PropertyValue::Int(250))
+        );
+
+        thinq.emit_data(&hex_decode(LP1419_LATER));
+        assert_eq!(
+            ha.get_property(DEVICE_ID, "energy_total", "state"),
+            Some(PropertyValue::Int(411))
+        );
+        assert_eq!(
+            ha.get_property(DEVICE_ID, "filterremaining", "state"),
+            Some(PropertyValue::Int(216))
+        );
+
+        thinq.emit_data(&hex_decode(LP1419_OFF));
+        assert_eq!(
+            ha.get_property(DEVICE_ID, "energy_total", "state"),
+            Some(PropertyValue::Int(0))
+        );
         dev.drop_device();
     }
 }

@@ -4,6 +4,7 @@
 //! module is only registered on the ThinQ1 factory.
 
 use crate::device_trait::DeviceHandler;
+use crate::timers::{ThreadTimers, Timers};
 use rethink_core::device_base::default_config;
 use rethink_core::ha::{DeviceDiscovery, HaConnection, PropertyValue};
 use rethink_core::metadata::Metadata;
@@ -12,6 +13,10 @@ use rethink_util::sync::Mutex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
+
+const POWER_QUERY_INTERVAL: Duration = Duration::from_secs(30);
+const POWER_QUERY_MAX_UNANSWERED: u32 = 3;
 
 const MODES: &[(i64, &str)] = &[
     (0, "cool"),
@@ -22,11 +27,11 @@ const MODES: &[(i64, &str)] = &[
 ];
 
 const FAN_MODES: &[(i64, &str)] = &[
-    (2, "very low"),
-    (3, "low"),
+    (2, "low"),
+    (3, "low-medium"),
     (4, "medium"),
-    (5, "high"),
-    (6, "very high"),
+    (5, "medium-high"),
+    (6, "high"),
     (8, "auto"),
 ];
 
@@ -53,16 +58,24 @@ const SWING_H_MODES: &[(i64, &str)] = &[
     (0, "off"),
 ];
 
+struct PowerPoll {
+    generation: u64,
+    unanswered: u32,
+    exposed: bool,
+}
+
 pub struct Device {
     id: String,
     model_id: String,
     ha: Arc<dyn HaConnection>,
     thinq: Arc<dyn Thinq1Device>,
+    timer: Arc<dyn Timers>,
     /// Re-published when HA asks for discovery (birth message / MQTT reconnect).
-    config: DeviceDiscovery,
+    config: Mutex<DeviceDiscovery>,
     publish_cache: Mutex<HashMap<String, String>>,
     last_status: Mutex<Option<Value>>,
     reported: Mutex<HashSet<String>>,
+    power_poll: Mutex<PowerPoll>,
 }
 
 impl Device {
@@ -70,6 +83,15 @@ impl Device {
         ha: Arc<dyn HaConnection>,
         thinq: Arc<dyn Thinq1Device>,
         meta: Metadata,
+    ) -> Arc<Self> {
+        Self::with_timer(ha, thinq, meta, Arc::new(ThreadTimers))
+    }
+
+    fn with_timer(
+        ha: Arc<dyn HaConnection>,
+        thinq: Arc<dyn Thinq1Device>,
+        meta: Metadata,
+        timer: Arc<dyn Timers>,
     ) -> Arc<Self> {
         let id = thinq.id().to_string();
         let mut config = default_config(&meta, Some(json!({"name": "LG Air Conditioner"})));
@@ -91,7 +113,7 @@ impl Device {
                     "current_temperature_topic": "$this/current_temperature",
                     "temperature_state_topic": "$this/temperature",
                     "temperature_command_topic": "$this/temperature/set",
-                    "fan_modes": ["very low", "low", "medium", "high", "very high", "auto"],
+                    "fan_modes": ["low", "low-medium", "medium", "medium-high", "high", "auto"],
                     "fan_mode_state_topic": "$this/fan_mode",
                     "fan_mode_command_topic": "$this/fan_mode/set",
                     "swing_modes": ["1", "2", "3", "4", "5", "6", "on", "off"],
@@ -140,14 +162,119 @@ impl Device {
             model_id: meta.model_id.clone(),
             ha,
             thinq: thinq.clone(),
-            config,
+            timer,
+            config: Mutex::new(config),
             publish_cache: Mutex::new(HashMap::new()),
             last_status: Mutex::new(None),
             reported: Mutex::new(HashSet::new()),
+            power_poll: Mutex::new(PowerPoll {
+                generation: 0,
+                unanswered: 0,
+                exposed: false,
+            }),
         });
         let handler = this.clone();
         thinq.on_data(Box::new(move |buf| handler.on_status(buf)));
         this
+    }
+
+    fn schedule_power_poll(self: &Arc<Self>, generation: u64) {
+        let weak = Arc::downgrade(self);
+        self.timer.after(
+            POWER_QUERY_INTERVAL,
+            Box::new(move || {
+                let Some(dev) = weak.upgrade() else {
+                    return;
+                };
+                let should_send = {
+                    let mut poll = dev.power_poll.lock();
+                    if poll.generation != generation {
+                        return;
+                    }
+                    if !poll.exposed && poll.unanswered >= POWER_QUERY_MAX_UNANSWERED {
+                        poll.generation = poll.generation.wrapping_add(1);
+                        return;
+                    }
+                    poll.unanswered += 1;
+                    true
+                };
+                if should_send {
+                    dev.thinq.send(json!({
+                        "Cmd": "Config",
+                        "CmdOpt": "Get",
+                        "Value": "InOutInstantPower",
+                        "Format": "B64",
+                        "Data": ""
+                    }));
+                    dev.schedule_power_poll(generation);
+                }
+            }),
+        );
+    }
+
+    fn start_power_poll(self: &Arc<Self>) {
+        let gen_id = {
+            let mut poll = self.power_poll.lock();
+            poll.generation = poll.generation.wrapping_add(1);
+            poll.generation
+        };
+        self.schedule_power_poll(gen_id);
+    }
+
+    fn stop_power_poll(&self) {
+        let mut poll = self.power_poll.lock();
+        poll.generation = poll.generation.wrapping_add(1);
+    }
+
+    /// Instantaneous power reply (`{"InOutInstantPower":"1175"}`): same 50 W offset as single-split TLV.
+    fn on_power(&self, raw: &str) {
+        let trimmed = raw.trim();
+        let Ok(reading) = trimmed.parse::<f64>() else {
+            return;
+        };
+        if !reading.is_finite() {
+            return;
+        }
+        let expose_now = {
+            let mut poll = self.power_poll.lock();
+            poll.unanswered = 0;
+            if !poll.exposed {
+                if reading <= 0.0 {
+                    return;
+                }
+                poll.exposed = true;
+                true
+            } else {
+                false
+            }
+        };
+        if expose_now {
+            let updated = {
+                let mut cfg = self.config.lock();
+                cfg.components.insert(
+                    "energy_current".into(),
+                    json!({
+                        "platform": "sensor",
+                        "unique_id": "$deviceid-energy_current",
+                        "state_topic": "$this/energy_current",
+                        "name": "Power",
+                        "device_class": "power",
+                        "unit_of_measurement": "W",
+                        "state_class": "measurement",
+                        "suggested_display_precision": 0,
+                    }),
+                );
+                cfg.clone()
+            };
+            self.ha.publish_config(&self.id, &updated);
+        }
+        let watts = (reading - 60.0).max(5.0);
+        let value = if watts.fract() == 0.0 {
+            PropertyValue::Int(watts as i64)
+        } else {
+            PropertyValue::Num(watts)
+        };
+        self.publish_property("energy_current", value);
     }
 
     fn publish_property(&self, prop: &str, value: PropertyValue) {
@@ -173,6 +300,10 @@ impl Device {
             Ok(v) => v,
             Err(_) => return,
         };
+        if let Some(power) = status.get("InOutInstantPower").and_then(Value::as_str) {
+            self.on_power(power);
+            return;
+        }
         let Some(operation) = status.get("Operation").and_then(Value::as_str) else {
             return;
         };
@@ -329,24 +460,33 @@ fn unmap(table: &'static [(i64, &'static str)], label: &str) -> Option<i64> {
         .map(|(code, _)| *code)
 }
 
-impl DeviceHandler for Device {
+struct Handle(Arc<Device>);
+
+impl DeviceHandler for Handle {
     fn id(&self) -> &str {
-        &self.id
+        &self.0.id
     }
     fn start(&self) {
-        self.thinq.send(json!({ "Cmd": "Mon", "CmdOpt": "Start" }));
+        self.0
+            .thinq
+            .send(json!({ "Cmd": "Mon", "CmdOpt": "Start" }));
+        self.0.start_power_poll();
     }
     fn drop_device(&self) {
-        self.ha
-            .publish_property(&self.id, "availability", "offline".into());
+        self.0.stop_power_poll();
+        self.0
+            .ha
+            .publish_property(&self.0.id, "availability", "offline".into());
     }
     fn set_property(&self, prop: &str, value: &str) {
-        Device::set_property(self, prop, value);
+        Device::set_property(&self.0, prop, value);
     }
     fn publish_config(&self) {
-        self.ha
-            .publish_property(&self.id, "availability", "online".into());
-        self.ha.publish_config(&self.id, &self.config);
+        self.0
+            .ha
+            .publish_property(&self.0.id, "availability", "online".into());
+        let cfg = self.0.config.lock().clone();
+        self.0.ha.publish_config(&self.0.id, &cfg);
     }
 }
 
@@ -355,7 +495,7 @@ pub fn create(
     thinq: Arc<dyn Thinq1Device>,
     meta: Metadata,
 ) -> Arc<dyn DeviceHandler> {
-    Device::new(ha, thinq, meta)
+    Arc::new(Handle(Device::new(ha, thinq, meta)))
 }
 
 #[cfg(test)]
@@ -389,10 +529,14 @@ mod tests {
         STANDARD.decode(b64).unwrap()
     }
 
-    fn make_device() -> (Arc<MockHaConnection>, Arc<MockThinq1Device>, Arc<Device>) {
+    fn make_device() -> (
+        Arc<MockHaConnection>,
+        Arc<MockThinq1Device>,
+        Arc<dyn DeviceHandler>,
+    ) {
         let ha = MockHaConnection::new();
         let thinq = MockThinq1Device::new(DEVICE_ID, meta());
-        let dev = Device::new(ha.clone(), thinq.clone(), meta());
+        let dev: Arc<dyn DeviceHandler> = create(ha.clone(), thinq.clone(), meta());
         let d = dev.clone();
         ha.on_set_property(move |id, prop, value| {
             if id == DEVICE_ID {
@@ -400,6 +544,30 @@ mod tests {
             }
         });
         (ha, thinq, dev)
+    }
+
+    fn make_with_fake_timer() -> (
+        Arc<MockHaConnection>,
+        Arc<MockThinq1Device>,
+        Arc<dyn DeviceHandler>,
+        Arc<crate::test_support::ManualTimers>,
+    ) {
+        let ha = MockHaConnection::new();
+        let thinq = MockThinq1Device::new(DEVICE_ID, meta());
+        let timer = Arc::new(crate::test_support::ManualTimers::default());
+        let dev: Arc<dyn DeviceHandler> = Arc::new(Handle(Device::with_timer(
+            ha.clone(),
+            thinq.clone(),
+            meta(),
+            timer.clone(),
+        )));
+        let d = dev.clone();
+        ha.on_set_property(move |id, prop, value| {
+            if id == DEVICE_ID {
+                d.set_property(prop, value);
+            }
+        });
+        (ha, thinq, dev, timer)
     }
 
     fn prop(ha: &MockHaConnection, name: &str) -> PropertyValue {
@@ -443,10 +611,11 @@ mod tests {
 
     #[test]
     fn start_subscribes_to_monitoring() {
-        let (_ha, thinq, dev) = make_device();
+        let (_ha, thinq, dev, _timer) = make_with_fake_timer();
         thinq.reset_recorder();
-        DeviceHandler::start(dev.as_ref());
+        dev.start();
         assert_eq!(thinq.sent(), vec![json!({"Cmd": "Mon", "CmdOpt": "Start"})]);
+        dev.drop_device();
     }
 
     #[test]
@@ -456,7 +625,7 @@ mod tests {
         assert_eq!(prop(&ha, "mode"), "off".into());
         assert_eq!(prop(&ha, "current_temperature"), PropertyValue::Int(21));
         assert_eq!(prop(&ha, "temperature"), PropertyValue::Int(24));
-        assert_eq!(prop(&ha, "fan_mode"), "very low".into());
+        assert_eq!(prop(&ha, "fan_mode"), "low".into());
         assert_eq!(prop(&ha, "swing_mode"), "off".into());
         assert_eq!(prop(&ha, "swing_horizontal_mode"), "3".into());
         assert_eq!(prop(&ha, "jet"), "OFF".into());
@@ -464,21 +633,21 @@ mod tests {
     }
 
     #[test]
-    fn cool_23_very_high_swing_on() {
+    fn cool_23_high_swing_on() {
         let (ha, thinq, _dev) = make_device();
         thinq.emit_data(&packet(SAMPLE_COOL_23_HIGH));
         assert_eq!(prop(&ha, "mode"), "cool".into());
         assert_eq!(prop(&ha, "temperature"), PropertyValue::Int(23));
-        assert_eq!(prop(&ha, "fan_mode"), "very high".into());
+        assert_eq!(prop(&ha, "fan_mode"), "high".into());
         assert_eq!(prop(&ha, "swing_mode"), "on".into());
     }
 
     #[test]
-    fn fan_only_very_low_and_horizontal_step() {
+    fn fan_only_low_and_horizontal_step() {
         let (ha, thinq, _dev) = make_device();
         thinq.emit_data(&packet(SAMPLE_FAN_ONLY_LOW));
         assert_eq!(prop(&ha, "mode"), "fan_only".into());
-        assert_eq!(prop(&ha, "fan_mode"), "very low".into());
+        assert_eq!(prop(&ha, "fan_mode"), "low".into());
         assert_eq!(prop(&ha, "swing_mode"), "off".into());
         assert_eq!(prop(&ha, "swing_horizontal_mode"), "3".into());
     }
@@ -542,7 +711,7 @@ mod tests {
             thinq.sent(),
             vec![
                 control("TempCfg", "21"),
-                control("WindStrength", "5"),
+                control("WindStrength", "6"),
                 control("WDirVStep", "100"),
                 control("WDirHStep", "13"),
                 control("Jet", "1"),
@@ -582,7 +751,7 @@ mod tests {
         thinq.emit_data(&packet(SAMPLE_PLACEHOLDER));
         assert_eq!(prop(&ha, "mode"), "cool".into());
         assert_eq!(prop(&ha, "temperature"), PropertyValue::Int(23));
-        assert_eq!(prop(&ha, "fan_mode"), "very high".into());
+        assert_eq!(prop(&ha, "fan_mode"), "high".into());
     }
 
     #[test]
@@ -594,20 +763,90 @@ mod tests {
         let unknown = br#"{"Operation":"1","OpMode":"9","WindStrength":"2"}"#;
         thinq.emit_data(unknown);
         assert_eq!(prop(&ha, "mode"), "None".into());
-        assert_eq!(prop(&ha, "fan_mode"), "very low".into());
+        assert_eq!(prop(&ha, "fan_mode"), "low".into());
     }
 
     #[test]
     fn publish_config_restores_availability_and_discovery() {
         let (ha, _thinq, dev) = make_device();
-        DeviceHandler::drop_device(dev.as_ref());
+        dev.drop_device();
         assert_eq!(
             ha.device(DEVICE_ID).unwrap().availability.as_deref(),
             Some("offline")
         );
-        DeviceHandler::publish_config(dev.as_ref());
+        dev.publish_config();
         let info = ha.device(DEVICE_ID).unwrap();
         assert_eq!(info.availability.as_deref(), Some("online"));
         assert!(info.config.is_some());
+    }
+
+    // Real replies to InOutInstantPower (QCA4002 / 2.6.7_RTOS_3K).
+    const REPLY_POWER_HEATING: &str = "eyJJbk91dEluc3RhbnRQb3dlciI6IjExNzUifQ==";
+    const REPLY_POWER_OFF: &str = "eyJJbk91dEluc3RhbnRQb3dlciI6IjUwIn0=";
+
+    fn power_queries(thinq: &MockThinq1Device) -> usize {
+        thinq
+            .sent()
+            .into_iter()
+            .filter(|m| m.get("Cmd").and_then(Value::as_str) == Some("Config"))
+            .count()
+    }
+
+    #[test]
+    fn power_meter_polls_exposes_sensor_and_stops_when_unanswered() {
+        let (ha, thinq, dev, timer) = make_with_fake_timer();
+        dev.start();
+        thinq.emit_data(&packet(SAMPLE_HEAT));
+        thinq.reset_recorder();
+
+        timer.tick(29_900);
+        assert!(thinq.sent().is_empty());
+        timer.tick(100);
+        assert_eq!(power_queries(&thinq), 1);
+
+        // Zero and non-numeric readings never expose the sensor.
+        for bad in ["0", "", "n/a"] {
+            thinq.emit_data(format!(r#"{{"InOutInstantPower":"{bad}"}}"#).as_bytes());
+        }
+        assert!(
+            !ha.device(DEVICE_ID)
+                .unwrap()
+                .config
+                .unwrap()
+                .components
+                .contains_key("energy_current")
+        );
+
+        // First positive reading exposes energy_current and subtracts the 60 W offset (floor 5 W).
+        thinq.emit_data(&packet(REPLY_POWER_HEATING));
+        let comps = ha.device(DEVICE_ID).unwrap().config.unwrap().components;
+        assert!(comps.contains_key("energy_current"));
+        assert_eq!(prop(&ha, "energy_current"), PropertyValue::Int(1115));
+        assert_eq!(prop(&ha, "mode"), "heat".into());
+
+        thinq.emit_data(&packet(REPLY_POWER_OFF));
+        assert_eq!(prop(&ha, "energy_current"), PropertyValue::Int(5));
+
+        // Continues polling through missed replies once exposed, until dropped.
+        timer.tick(3 * 30_000);
+        assert_eq!(power_queries(&thinq), 4);
+        dev.drop_device();
+        timer.tick(3 * 30_000);
+        assert_eq!(power_queries(&thinq), 4);
+
+        // A unit that never answers stops after 3 queries.
+        let (ha2, thinq2, dev2, timer2) = make_with_fake_timer();
+        dev2.start();
+        thinq2.reset_recorder();
+        timer2.tick(6 * 30_000);
+        assert_eq!(power_queries(&thinq2), 3);
+        assert!(
+            !ha2.device(DEVICE_ID)
+                .unwrap()
+                .config
+                .unwrap()
+                .components
+                .contains_key("energy_current")
+        );
     }
 }

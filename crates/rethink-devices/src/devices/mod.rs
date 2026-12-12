@@ -52,7 +52,7 @@ register_devices! {
         rac_056905_ww => { "RAC_056905_WW" | "RAC_0B0001_WW" },
         duct_626301_ww => { "DUCT_626301_WW" },
         csl_306406_ww => { "CSL_306406_WW" },
-        cst_570004_ww => { "CST_570004_WW" },
+        cst_570004_ww => { "CST_570004_WW" | "CST_170004_WW" },
         win_056905_ww => { "WIN_056905_WW" },
         dev_2ref11eida__4 => { "2REF11EIDA__4" },
         dev_2ref11eidg__4 => { "2REF11EIDG__4" | "2REF11EBIW__4" },

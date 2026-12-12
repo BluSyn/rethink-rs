@@ -38,13 +38,13 @@ An alias is the same handler, not a second implementation. Where one alias drops
 
 | ThinQ modelId | Sold as | This handler |
 | --- | --- | --- |
-| `RAC_056905_WW`, `RAC_0B0001_WW` | DualCool wall IDU. `RAC_0B0001_WW` is an alias of the ThinQ2 handler. The same `RAC_056905_WW` id on ThinQ1 (WH09SKN-18) is `rac_056905_ww_t1`. | ThinQ2: climate, fan, and swing, plus Jet, energy save, AI Air, and Viraat when the unit reports those caps. Display light also needs a known firmware checksum. ThinQ1: JSON status on the monitoring socket. |
-| `WIN_056905_WW` | Window AC, for example LW1823HRSM | Climate: power, mode, setpoint, fan, and swing. |
-| `POT_056905_WW` | LP1022FVSM portable | Climate plus a Jet switch. |
+| `RAC_056905_WW`, `RAC_0B0001_WW` | DualCool wall IDU. `RAC_0B0001_WW` is an alias of the ThinQ2 handler. The same `RAC_056905_WW` id on ThinQ1 (WH09SKN-18) is `rac_056905_ww_t1`. | ThinQ2: climate, caps-filtered fan, and swing, plus Jet, energy save, energy/mFilter sensors, AI Air, and Viraat when the unit reports those caps. Display light also needs a known firmware checksum. ThinQ1: JSON status plus polled instantaneous power. |
+| `WIN_056905_WW` | Window AC, for example LW1823HRSM | Climate: power, mode (Energy Saver as cool + preset `eco`), setpoint, fan, and swing. |
+| `POT_056905_WW` | LP1022FVSM / LP1419IVSM portable | Climate, Jet switch, plus caps-gated energy and mFilter sensors. |
 | `PAC_910604_WW` | FQ18PADNQN floor-standing | Climate, two-vane swing, wind mode, human sense, and air quality. No filter reset. |
 | `DUCT_626301_WW` | Ducted IDU (PWFMDD200) | Climate with this unit's fan speeds: 2/4/6 are low/medium/high. |
 | `CSL_306406_WW` | Console air conditioner | The `RAC_056905_WW` handler with console fan speeds, Jet button, filter hours, plasma, beep, display light, and auto dry. |
-| `CST_570004_WW` | Ceiling cassette | DualCool TLV with its own mode, fan, and swing tables. Not a RAC alias. |
+| `CST_570004_WW`, `CST_170004_WW` | Ceiling cassette. `CST_170004_WW` is an alias. | DualCool TLV with its own mode, fan, and swing tables. Not a RAC alias. |
 
 ### Air, water, and ventilation
 

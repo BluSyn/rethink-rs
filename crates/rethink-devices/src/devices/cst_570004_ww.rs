@@ -723,7 +723,9 @@ mod tests {
     #[test]
     fn registry_resolves_separately_from_rac() {
         let cst = crate::registry::t2_factory("CST_570004_WW").unwrap();
+        let alias = crate::registry::t2_factory("CST_170004_WW").unwrap();
         let rac = crate::registry::t2_factory("RAC_056905_WW").unwrap();
+        assert!(std::ptr::fn_addr_eq(cst, alias));
         assert!(!std::ptr::fn_addr_eq(cst, rac));
     }
 }

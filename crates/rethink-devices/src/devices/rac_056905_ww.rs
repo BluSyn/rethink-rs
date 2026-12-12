@@ -39,10 +39,16 @@ fn display_light_supported(cap_2d6: u32, eeprom_checksum: u32) -> bool {
 /// HA climate mode per 0x1f9 code, in HA's list order.
 const MODES: [(&str, u32); 5] = [("cool", 0), ("dry", 1), ("fan_only", 2), ("heat", 4), ("auto", 6)];
 
-/// HA fan mode per 0x1fa code, in HA's list order.
+/// HA fan mode per 0x1fa code, in HA's list order (matches LG modelJSON & app).
 pub type FanModes = &'static [(&'static str, u32)];
-const FAN_MODES: FanModes =
-    &[("auto", 8), ("very low", 2), ("low", 3), ("medium", 4), ("high", 5), ("very high", 6)];
+const FAN_MODES: FanModes = &[
+    ("low", 2),
+    ("low-medium", 3),
+    ("medium", 4),
+    ("medium-high", 5),
+    ("high", 6),
+    ("auto", 8),
+];
 
 type SwingModes = &'static [(&'static str, u32)];
 /// 0x321 vane positions, in HA's list order.
@@ -70,8 +76,10 @@ const AUTO_OFFSET_ZERO: u32 = 34;
 const DEFAULT_SETPOINT: u32 = 46; // 23 °C, until the mode's own setpoint has been seen
 /// 0x2d3 (support.reserve): the remote's sleep timer goes up to 12 h instead of 7 h.
 const SLEEP_TIMER_12H: u32 = 0x4000;
+const ACCUM_ACCUMULATE_INDOOR: u32 = 0x1;
 const MOMENTARY_INOUTDOOR: u32 = 0x2;
 const MOMENTARY_OUTDOOR: u32 = 0x4;
+const MFILTER_MASK: u32 = 0x1 | 0x200;
 
 /// How a mode-gated switch maps onto its tag.
 #[derive(Clone, Copy)]
@@ -503,6 +511,22 @@ impl Device {
             inner.mode_change_hooks.clear();
         }
 
+        let fan_caps = self.core.get_raw(0x2c2).unwrap_or(0);
+        let fan_modes: Vec<&str> = if std::ptr::eq(self.fan_modes, FAN_MODES) && fan_caps != 0 {
+            let filtered: Vec<&str> = self
+                .fan_modes
+                .iter()
+                .filter(|(_, code)| fan_caps & (1 << code) != 0)
+                .map(|(name, _)| *name)
+                .collect();
+            if filtered.is_empty() {
+                self.fan_modes.iter().map(|(name, _)| *name).collect()
+            } else {
+                filtered
+            }
+        } else {
+            self.fan_modes.iter().map(|(name, _)| *name).collect()
+        };
         let meta = self.inner.lock().meta.clone();
         let mut config = default_config(&meta, Some(json!({"name": "LG Air Conditioner"})));
         config.components.insert(
@@ -517,7 +541,7 @@ impl Device {
                 "precision": 0.5,
                 "min_temp": self.temp_limit(&[0x2e1, 0x2e3, 0x2eb], false).unwrap_or(18.0),
                 "max_temp": self.temp_limit(&[0x2e2, 0x2e4, 0x2ec], true).unwrap_or(30.0),
-                "fan_modes": self.fan_modes.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+                "fan_modes": fan_modes,
             }),
         );
 
@@ -935,8 +959,20 @@ impl Device {
             );
         }
 
-        if self.has_cap_or_tag(0x2d3, 1, 0x21a) {
-            self.add_timer_field(&mut config, 0x21a, "sleeptimer", "Sleep timer", "mdi:bed-clock", 15);
+        if self.has_cap_or_tag(0x2d3, 1 | SLEEP_TIMER_12H, 0x21a) {
+            let max_hours = if self.core.get_raw(0x2d3).unwrap_or(0) & SLEEP_TIMER_12H != 0 {
+                12
+            } else {
+                7
+            };
+            self.add_timer_field(
+                &mut config,
+                0x21a,
+                "sleeptimer",
+                "Sleep timer",
+                "mdi:bed-clock",
+                max_hours,
+            );
         }
         if self.has_cap_or_tag(0x2d3, 0x4 | 0x10, 0x21c) || self.has_tag(0x21b) {
             self.add_timer_field(
@@ -1063,9 +1099,49 @@ impl Device {
         let filter_life = self.inner.lock().filter_life_time;
         if filter_life != 0 {
             self.add_filter_entities(&mut config);
+        } else if self.core.get_raw(0x2f1).unwrap_or(0) & MFILTER_MASK != 0 {
+            let hours = json!({
+                "device_class": "duration",
+                "unit_of_measurement": "h",
+            });
+            self.add_optional_sensor_field(
+                &mut config,
+                &[0x355],
+                "filterremaining",
+                "Filter remaining time",
+                Some("mdi:air-filter"),
+                Some(hours.clone()),
+                None,
+            );
+            self.add_optional_sensor_field(
+                &mut config,
+                &[0x356],
+                "filterlife",
+                "Filter life time",
+                Some("mdi:air-filter"),
+                Some(hours),
+                None,
+            );
         }
 
         let accum = self.core.get_raw(0x2d5).unwrap_or(0);
+        if accum & ACCUM_ACCUMULATE_INDOOR != 0 && self.has_tag(0x232) {
+            config.components.insert(
+                "energy_total".into(),
+                json!({
+                    "platform": "sensor",
+                    "unique_id": "$deviceid-energy_total",
+                    "name": "Energy",
+                    "device_class": "energy",
+                    "unit_of_measurement": "Wh",
+                    "state_class": "total_increasing",
+                }),
+            );
+            let f = FieldDefinition::new("energy_total", "")
+                .with_id(0x232)
+                .read_only();
+            self.core.add_field(&mut config, f, true);
+        }
         if accum & (MOMENTARY_INOUTDOOR | MOMENTARY_OUTDOOR) != 0 {
             config.components.insert(
                 "energy_current".into(),
@@ -2263,7 +2339,7 @@ mod tests {
         assert_eq!(c["climate"]["platform"], "climate");
         assert_eq!(
             c["climate"]["fan_modes"],
-            json!(["auto", "very low", "low", "medium", "high", "very high"])
+            json!(["low", "low-medium", "medium", "medium-high", "high", "auto"])
         );
         assert!(c.contains_key("jet"));
         assert!(c.contains_key("energysave"));
@@ -2300,7 +2376,7 @@ mod tests {
         );
         assert_eq!(
             ha.get_property(DEVICE_ID, "climate", "fan_mode_state"),
-            Some("low".into())
+            Some("low-medium".into())
         );
         assert_eq!(
             ha.get_property(DEVICE_ID, "climate", "mode_state"),
