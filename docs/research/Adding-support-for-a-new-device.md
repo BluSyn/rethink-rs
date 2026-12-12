@@ -63,7 +63,7 @@ Look under [`crates/rethink-devices/src/devices/`](../../crates/rethink-devices/
 Good reference points:
 
 - TLV air conditioner: `rac_056905_ww.rs`
-- AABB fridge: `dev_2res1ve600fwc.rs` / `dev_2ref12eii_p_2.rs`
+- AABB fridge: `dev_2res1ve600fwc.rs` / `dev_2ref11eii__m2.rs`
 - AABB washer/dryer: `f_v8_y___w_b_2qeuk.rs`
 - ThinQ1 washer: `wtdn3.rs`
 

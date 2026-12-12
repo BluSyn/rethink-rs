@@ -1,4 +1,5 @@
-//! 2REF11EII__M2 — LG LMXS28626 ThinQ fridge.
+//! 2REF11EII__M2 (LG LMXS28626), 2REF12EII_N_2 (GC-L228FTL1), and 2REF12EII_P_2
+//! (GF-L570PL / GML844PZKZ) ThinQ fridges.
 //!
 //! Nine-byte class `0x10` status. Temperatures are sparse model-JSON maps,
 //! not the linear `fridge_common` formulas. Config waits for the first status

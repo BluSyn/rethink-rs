@@ -1,4 +1,4 @@
-//! POT_056905_WW — LG portable AC (LP1022FVSM).
+//! POT_056905_WW — LG portable AC (LP1022FVSM / LP1419IVSM).
 
 use crate::device_trait::DeviceHandler;
 use rethink_core::device_base::{default_config, FieldDefinition, TlvDeviceCore};

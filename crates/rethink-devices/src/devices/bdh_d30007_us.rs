@@ -1,11 +1,14 @@
-//! BDH_D30007_US — LG DLHC5502V heat-pump dryer (long AABB class 0x30).
+//! BDH_D30007_US (LG DLHC5502V) and BDH_VI2105_US (LG DLHC4002) heat-pump dryers
+//! (long AABB class `0x30`).
 //!
 //! 42-byte records, big-endian minutes; `auto_ack` is on so the dryer does not
 //! repeat frames ten times. `0x85`/`0x86` frames carry `deviceContentsStatus`
 //! (length-prefixed ASCII ids + activated flag), not status records.
-//! Not aliasable to RH10/RV13/SDH dryers.
+//! `BDH_VI2105_US` uses the non-digital-dial courses, ten download cycles, and
+//! a binary buzzer sensor. Supports `F0 E5` power/start/pause/resume/cycle/download
+//! controls. Not aliasable to RH10/RV13/SDH dryers.
 //!
-//! Port of upstream master `c1a81e8` and PR #351.
+//! Port of upstream master `c1a81e8`, PR #351, and PR #375.
 
 use crate::device_trait::DeviceHandler;
 use rethink_core::device_base::{default_config, AabbDeviceCore};

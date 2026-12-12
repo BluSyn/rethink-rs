@@ -1,4 +1,4 @@
-//! CST_570004_WW — LG ceiling-cassette IDU (deviceType 401).
+//! CST_570004_WW (alias CST_170004_WW) — LG ceiling-cassette IDU (deviceType 401).
 //!
 //! Port of upstream PR #122. Same DualCool TLV as RAC on header 0xA7, but the
 //! cassette’s mode/fan/swing tables and extra entities differ — not a RAC alias.

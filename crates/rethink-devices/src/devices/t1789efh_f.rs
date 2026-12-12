@@ -1,4 +1,4 @@
-//! T1789EFH_F — LG WT7300CW top-load washer.
+//! T1789EFH_F (WT7300CW / WT7800CV) and TLTU7CBP (WT7400CV) top-load washers.
 //!
 //! Class `0x20`, 27-byte status blocks. The block's first byte is a prefix;
 //! the record itself starts at the `0x19` marker. `0xEC` carries the previous
