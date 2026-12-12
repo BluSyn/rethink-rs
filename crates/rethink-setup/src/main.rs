@@ -27,12 +27,175 @@ QwIDAQAB
 -----END PUBLIC KEY-----
 ";
 
+const DEFAULT_OTP: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
+const SECONDARY_OTP: &str = "fedcba9876543210fedcba9876543210fedcba9876543210";
+
+/// First cipher for each security mode is used when `--cipher` is omitted.
+const CIPHERS_BY_SECURITY: &[(&str, &[&str])] = &[
+    ("WPA2_PSK", &["AES", "TKIP", "TKIP_AES"]),
+    ("WPA3_SAE", &["AES"]),
+    ("WPA_PSK", &["TKIP_AES", "AES", "TKIP"]),
+    ("OPEN", &["NONE"]),
+    ("WEP", &["WEP"]),
+];
+
+#[derive(Debug, PartialEq, Eq)]
+struct SetupArgs {
+    host: String,
+    ssid: String,
+    pass: String,
+    security: Option<String>,
+    cipher: Option<String>,
+    thinq2_only: bool,
+    help: bool,
+}
+
+fn allowed_ciphers(security: &str) -> Option<&'static [&'static str]> {
+    CIPHERS_BY_SECURITY
+        .iter()
+        .find(|(sec, _)| *sec == security)
+        .map(|(_, ciphers)| *ciphers)
+}
+
+fn parse_setup_args(args: &[String]) -> Result<SetupArgs> {
+    if args.is_empty() {
+        return Ok(SetupArgs {
+            host: String::new(),
+            ssid: String::new(),
+            pass: String::new(),
+            security: None,
+            cipher: None,
+            thinq2_only: false,
+            help: true,
+        });
+    }
+    // Preserve original 3-argument invocation even if SSID or password starts with '-'.
+    if args.len() == 3 && !args[0].starts_with('-') {
+        return Ok(SetupArgs {
+            host: args[0].clone(),
+            ssid: args[1].clone(),
+            pass: args[2].clone(),
+            security: None,
+            cipher: None,
+            thinq2_only: false,
+            help: false,
+        });
+    }
+
+    let mut security: Option<String> = None;
+    let mut cipher: Option<String> = None;
+    let mut positionals: Vec<String> = Vec::new();
+    let mut i = 0;
+    let mut after_double_dash = false;
+    while i < args.len() {
+        let arg = &args[i];
+        if !after_double_dash {
+            if arg == "--" {
+                after_double_dash = true;
+                i += 1;
+                continue;
+            }
+            if arg == "-h" || arg == "--help" {
+                return Ok(SetupArgs {
+                    host: String::new(),
+                    ssid: String::new(),
+                    pass: String::new(),
+                    security: None,
+                    cipher: None,
+                    thinq2_only: false,
+                    help: true,
+                });
+            }
+            if let Some(val) = arg.strip_prefix("--security=") {
+                security = Some(val.to_string());
+                i += 1;
+                continue;
+            }
+            if arg == "--security" {
+                let Some(val) = args.get(i + 1) else {
+                    bail!("--security requires a value");
+                };
+                security = Some(val.clone());
+                i += 2;
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--cipher=") {
+                cipher = Some(val.to_string());
+                i += 1;
+                continue;
+            }
+            if arg == "--cipher" {
+                let Some(val) = args.get(i + 1) else {
+                    bail!("--cipher requires a value");
+                };
+                cipher = Some(val.clone());
+                i += 2;
+                continue;
+            }
+            if arg.starts_with('-') {
+                bail!("Unknown option: {arg}");
+            }
+        }
+        positionals.push(arg.clone());
+        i += 1;
+    }
+
+    if positionals.len() != 3 {
+        bail!("Expected 3 positional arguments: hostname wifi_ssid wifi_password");
+    }
+
+    let thinq2_only = security.is_some() || cipher.is_some();
+    if thinq2_only {
+        let sec = security.unwrap_or_else(|| "WPA2_PSK".into());
+        let Some(allowed) = allowed_ciphers(&sec) else {
+            let valid: Vec<&str> = CIPHERS_BY_SECURITY.iter().map(|(s, _)| *s).collect();
+            bail!("Unsupported --security. Use one of: {}", valid.join(", "));
+        };
+        let cip = cipher.unwrap_or_else(|| allowed[0].to_string());
+        if !allowed.contains(&cip.as_str()) {
+            bail!(
+                "Unsupported --cipher for {sec}. Use one of: {}",
+                allowed.join(", ")
+            );
+        }
+        security = Some(sec);
+        cipher = Some(cip);
+    }
+
+    Ok(SetupArgs {
+        host: positionals[0].clone(),
+        ssid: positionals[1].clone(),
+        pass: positionals[2].clone(),
+        security,
+        cipher,
+        thinq2_only,
+        help: false,
+    })
+}
+
+/// Dual-profile WashTowers (e.g. WKEX200HWA) expect two distinct OTPs in `setCertInfo`.
+fn cert_otp(device_info: &serde_json::Value) -> serde_json::Value {
+    if device_info
+        .get("arrayData")
+        .and_then(|v| v.as_array())
+        .is_some_and(|arr| arr.len() == 2)
+    {
+        serde_json::json!([DEFAULT_OTP, SECONDARY_OTP])
+    } else {
+        serde_json::json!(DEFAULT_OTP)
+    }
+}
+
 fn usage() {
     eprintln!(
         "Usage:
-\trethink-setup hostname wifi_ssid wifi_password
+\trethink-setup [--security <mode>] [--cipher <cipher>] hostname wifi_ssid wifi_password
 
 \thostname is usually 192.168.120.254, or 192.168.1.1 for appliances whose SoftAP hands out 192.168.1.x addresses
+\t--security  ThinQ2 Wi-Fi mode: WPA2_PSK (default), WPA3_SAE, WPA_PSK, OPEN, or WEP
+\t--cipher    ThinQ2 cipher: AES (default for WPA2_PSK and WPA3_SAE), TKIP, TKIP_AES, NONE, or WEP
+\tWith either option, only the ThinQ2 protocol is used. For OPEN, pass an empty password.
+
 \tAlways quote the password (special chars like ! $ etc.):
 \t  rethink-setup 192.168.120.254 'MySSID' 'MyPassword!'
 
@@ -173,9 +336,22 @@ async fn thinq1_setup(host: &str, ssid: &str, pass: &str) -> Result<()> {
     Ok(())
 }
 
-async fn thinq2_setup(host: &str, ssid: &str, pass: &str) -> Result<()> {
-    let security = env::var("SETUP_SECURITY").unwrap_or_else(|_| "WPA2_PSK".into());
-    let cipher = env::var("SETUP_CIPHER").unwrap_or_else(|_| "AES".into());
+async fn thinq2_setup(
+    host: &str,
+    ssid: &str,
+    pass: &str,
+    cli_security: Option<&str>,
+    cli_cipher: Option<&str>,
+) -> Result<()> {
+    let explicit_wifi_opts = cli_security.is_some() || cli_cipher.is_some();
+    let security = cli_security
+        .map(str::to_string)
+        .or_else(|| env::var("SETUP_SECURITY").ok())
+        .unwrap_or_else(|| "WPA2_PSK".into());
+    let cipher = cli_cipher
+        .map(str::to_string)
+        .or_else(|| env::var("SETUP_CIPHER").ok())
+        .unwrap_or_else(|| "AES".into());
     let format = env::var("SETUP_FORMAT")
         .unwrap_or_else(|_| "B64".into())
         .to_uppercase();
@@ -190,20 +366,13 @@ async fn thinq2_setup(host: &str, ssid: &str, pass: &str) -> Result<()> {
         .unwrap_or(true);
 
     println!(
-        "Wi-Fi credentials: ssid_len={} pass_len={} security={security} format={format}",
+        "Wi-Fi credentials: ssid_len={} pass_len={} security={security} cipher={cipher} format={format}",
         ssid.len(),
         pass.len()
     );
     println!("Connecting to {host}:5500");
     let mut stream = connect_tls(host, 5500).await?;
     println!("TLS connection established");
-
-    let mut send = |obj: serde_json::Value| -> Result<()> {
-        // can't easily do this with mut closure and async — use helper below
-        let _ = obj;
-        Ok(())
-    };
-    let _ = &mut send;
 
     async fn write_json(
         stream: &mut tokio_rustls::client::TlsStream<TcpStream>,
@@ -276,9 +445,10 @@ async fn thinq2_setup(host: &str, ssid: &str, pass: &str) -> Result<()> {
     let mut done = false;
 
     while !done {
-        let n = timeout(Duration::from_secs(60), stream.read(&mut buf))
+        // Some modules stop answering partway (e.g. no reply to setCertInfo on a split WashTower).
+        let n = timeout(Duration::from_secs(30), stream.read(&mut buf))
             .await
-            .context("read timeout")??;
+            .map_err(|_| anyhow!("ThinQ2 setup timed out waiting for a reply"))??;
         if n == 0 {
             bail!("connection closed");
         }
@@ -337,7 +507,7 @@ async fn thinq2_setup(host: &str, ssid: &str, pass: &str) -> Result<()> {
                                 "type": "request",
                                 "cmd": "setCertInfo",
                                 "data": {
-                                    "otp": "0123456789abcdef0123456789abcdef0123456789abcdef",
+                                    "otp": cert_otp(&info),
                                     "svccode": "SVC202",
                                     "svcphase": "OP",
                                     "constantConnect": "Y",
@@ -381,7 +551,7 @@ async fn thinq2_setup(host: &str, ssid: &str, pass: &str) -> Result<()> {
                     }
                     "setApInfo" => {
                         let hn = json.pointer("/data/homeNetwork");
-                        if ap_info_pass == 1 && hn.is_some() && force_freq.is_none() {
+                        if ap_info_pass == 1 && hn.is_some() && force_freq.is_none() && !explicit_wifi_opts {
                             ap_info_pass = 2;
                             let mut extra = serde_json::Map::new();
                             if let Some(freq) = hn.and_then(|h| h.get("freq")) {
@@ -527,7 +697,7 @@ async fn thinq_setup(host: &str, ssid: &str, pass: &str) -> Result<()> {
         Err(e) => {
             println!("ThinQ 1 setup failed {e}");
             println!("Trying ThinQ 2 setup");
-            thinq2_setup(host, ssid, pass).await
+            thinq2_setup(host, ssid, pass, None, None).await
         }
     }
 }
@@ -587,16 +757,34 @@ async fn run_setups(host: &str, ssid: &str, pass: &str) -> Result<()> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let args: Vec<String> = env::args().collect();
-    if args.len() != 4 {
+    let raw_args: Vec<String> = env::args().skip(1).collect();
+    let parsed = match parse_setup_args(&raw_args) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            usage();
+            std::process::exit(1);
+        }
+    };
+    if parsed.help {
         usage();
-        std::process::exit(1);
+        return Ok(());
     }
-    let host = &args[1];
-    let ssid = &args[2];
-    let pass = &args[3];
 
-    match run_setups(host, ssid, pass).await {
+    let result = if parsed.thinq2_only {
+        thinq2_setup(
+            &parsed.host,
+            &parsed.ssid,
+            &parsed.pass,
+            parsed.security.as_deref(),
+            parsed.cipher.as_deref(),
+        )
+        .await
+    } else {
+        run_setups(&parsed.host, &parsed.ssid, &parsed.pass).await
+    };
+
+    match result {
         Ok(()) => {
             print_footer();
             Ok(())
@@ -610,11 +798,86 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn vec_s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
     #[test]
     fn whisen_connector_uses_port_9000() {
         assert_eq!(rethink_util::whisen::WHISEN_PORT, 9000);
-        let connector = super::whisen_connector().expect("legacy TLS profile builds");
+        let connector = whisen_connector().expect("legacy TLS profile builds");
         let _ = connector;
+    }
+
+    #[test]
+    fn three_arg_invocation_allows_dash_prefixed_ssid_or_password() {
+        let p = parse_setup_args(&vec_s(&["192.168.120.254", "-my-ssid", "--pass!"])).unwrap();
+        assert_eq!(p.host, "192.168.120.254");
+        assert_eq!(p.ssid, "-my-ssid");
+        assert_eq!(p.pass, "--pass!");
+        assert!(!p.thinq2_only);
+        assert!(p.security.is_none());
+        assert!(p.cipher.is_none());
+    }
+
+    #[test]
+    fn security_and_cipher_flags_validate_and_enable_thinq2_only() {
+        let p = parse_setup_args(&vec_s(&[
+            "--security",
+            "WPA3_SAE",
+            "192.168.120.254",
+            "MyWifi",
+            "secret",
+        ]))
+        .unwrap();
+        assert!(p.thinq2_only);
+        assert_eq!(p.security.as_deref(), Some("WPA3_SAE"));
+        assert_eq!(p.cipher.as_deref(), Some("AES"));
+
+        let open = parse_setup_args(&vec_s(&[
+            "--security=OPEN",
+            "192.168.120.254",
+            "Guest",
+            "",
+        ]))
+        .unwrap();
+        assert_eq!(open.cipher.as_deref(), Some("NONE"));
+
+        assert!(parse_setup_args(&vec_s(&[
+            "--security",
+            "WPA3_SAE",
+            "--cipher",
+            "TKIP",
+            "192.168.120.254",
+            "MyWifi",
+            "secret",
+        ]))
+        .is_err());
+
+        assert!(parse_setup_args(&vec_s(&[
+            "--security",
+            "BOGUS",
+            "192.168.120.254",
+            "MyWifi",
+            "secret",
+        ]))
+        .is_err());
+    }
+
+    #[test]
+    fn dual_profile_washtower_uses_two_distinct_otps() {
+        let single = serde_json::json!({ "modelName": "RAC_056905_WW" });
+        assert_eq!(cert_otp(&single), serde_json::json!(DEFAULT_OTP));
+
+        let dual = serde_json::json!({
+            "arrayData": [{ "deviceType": "201" }, { "deviceType": "202" }]
+        });
+        assert_eq!(
+            cert_otp(&dual),
+            serde_json::json!([DEFAULT_OTP, SECONDARY_OTP])
+        );
     }
 }
 
