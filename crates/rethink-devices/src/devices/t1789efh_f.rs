@@ -1,4 +1,5 @@
-//! T1789EFH_F (WT7300CW / WT7800CV) and TLTU7CBP (WT7400CV) top-load washers.
+//! T1789EFH_F (WT7300CW, aliases T1872EFHU_F / WT7800CV and T1872EFFSD_F / WT7800HVA)
+//! and TLTU7CBP (WT7400CV) top-load washers.
 //!
 //! Class `0x20`, 27-byte status blocks. The block's first byte is a prefix;
 //! the record itself starts at the `0x19` marker. `0xEC` carries the previous
@@ -755,5 +756,107 @@ mod tests {
             "AA3C20EC0019030100003B0800030104000000000410000000010000006400001905003B003A0800030104000000000414000000030000006400A0BB",
         ));
         expect(&ha, "remaining_time", "59");
+    }
+
+    #[test]
+    fn t1872effsd_f_alias_decodes_captured_cycles() {
+        let factory = crate::registry::t2_factory("T1872EFFSD_F").expect("T1872EFFSD_F registered");
+        let meta = Metadata::new("T1872EFFSD_F", "LG WT7800HVA", "1.0");
+        let ha = MockHaConnection::new();
+        let thinq = MockThinq2Device::new(ID, meta.clone());
+        let _dev = factory(ha.clone(), thinq.clone(), meta);
+
+        // First cycle: Normal, Cold, High spin, Turbo Wash -> End -> Off (upstream PR #398).
+        thinq.emit_data(&hex_decode(
+            "AA3C20EC0019050035003401000303020000000044040000000300000064000019050034003401000303020000000044000000000300000064003EBB",
+        ));
+        expect(&ha, "power", "ON");
+        expect(&ha, "status", "Washing");
+        expect(&ha, "remaining_time", "52");
+        expect(&ha, "initial_time", "52");
+        expect(&ha, "course", "Normal");
+        expect(&ha, "soil", "Normal");
+        expect(&ha, "spin", "High");
+        expect(&ha, "temp", "Cold");
+        expect(&ha, "turbo_wash", "ON");
+        expect(&ha, "door_lock", "OFF");
+
+        thinq.emit_data(&hex_decode(
+            "AA3C20EC00190500230034010003030200000000440000000003000000640000190600230034010000030200000000440000000005000000640011BB",
+        ));
+        expect(&ha, "status", "Rinsing");
+        expect(&ha, "remaining_time", "35");
+        expect(&ha, "soil", "Not selected");
+
+        thinq.emit_data(&hex_decode(
+            "AA3C20EC001907000B00340100000300000000004400000000060000006400001907000A0034010000030000000000440000000006000000640046BB",
+        ));
+        expect(&ha, "status", "Spinning");
+        expect(&ha, "remaining_time", "10");
+        expect(&ha, "temp", "Not selected");
+
+        thinq.emit_data(&hex_decode("AA09207200000010BB"));
+        thinq.emit_data(&hex_decode(
+            "AA3C20EC001907000100340100000300000000004400000000060000006400001908000000340100000300000000004000000002070000006400AABB",
+        ));
+        expect(&ha, "status", "End");
+        expect(&ha, "remaining_time", "0");
+        expect(&ha, "door_lock", "ON");
+
+        // Heartbeat and stale 0xE2 echo must not overwrite End.
+        thinq.emit_data(&hex_decode("AA0720D8219FBB"));
+        thinq.emit_data(&hex_decode(
+            "AA2120E20319030101003A01000303020000000040000000020100000064008DBB",
+        ));
+        expect(&ha, "status", "End");
+        expect(&ha, "remaining_time", "0");
+
+        thinq.emit_data(&hex_decode(
+            "AA3C20EC001908000000340100000300000000004000000002070000006400001900000000340000000000000000004000000002080000006400A6BB",
+        ));
+        expect(&ha, "power", "OFF");
+        expect(&ha, "status", "Off");
+        expect(&ha, "initial_time", "0");
+        expect(&ha, "turbo_wash", "OFF");
+
+        // Second cycle: power on, Extra Rinse -> Deep Wash (1:18), pause, resume.
+        thinq.emit_data(&hex_decode(
+            "AA3C20EC001900000000340000000000000000004000000002080000006400001901000000000000000000000000000080000000000000006400BEBB",
+        ));
+        expect(&ha, "status", "Standby");
+        thinq.emit_data(&hex_decode(
+            "AA3C20EC0019010101003A0100030302000000004000000000000000006400001901011200391900030204020000000011000000000000006400A1BB",
+        ));
+        expect(&ha, "turbo_wash", "OFF");
+        expect(&ha, "extra_rinse", "ON");
+        expect(&ha, "course", "Deep Wash");
+        expect(&ha, "remaining_time", "78");
+
+        thinq.emit_data(&hex_decode(
+            "AA3C20EC001901011300391900030202020000000011000000000000006400001903011300391900030202020000000011000000010000006400A4BB",
+        ));
+        expect(&ha, "status", "Detecting");
+        expect(&ha, "door_lock", "ON");
+
+        thinq.emit_data(&hex_decode(
+            "AA3C20EC001903011300391900030202020000000011000000010000006400001903011300391900030202020000000411000000010000006400ADBB",
+        ));
+        expect(&ha, "door_lock", "OFF");
+
+        thinq.emit_data(&hex_decode(
+            "AA3C20EC001903011300391900030202020000000411000000010000006400001902011300391900030202020000000411000000030000006400A8BB",
+        ));
+        expect(&ha, "status", "Paused");
+        thinq.emit_data(&hex_decode(
+            "AA3C20EC001902011300391900030202020000000411000000030000006400001902011300391900030202020000000011000000030000006400AFBB",
+        ));
+        expect(&ha, "door_lock", "ON");
+        expect(&ha, "remaining_time", "79");
+
+        thinq.emit_data(&hex_decode(
+            "AA3C20EC001902011300391900030202020000000011000000030000006400001903011300391900030202020000000011000000020000006400A3BB",
+        ));
+        expect(&ha, "status", "Detecting");
+        expect(&ha, "extra_rinse", "ON");
     }
 }

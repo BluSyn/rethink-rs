@@ -1,16 +1,20 @@
-//! Y_V8_Y___W.B_2QEUK — LG F2WR709S2W washer.
+//! Y_V8_Y___W.B_2QEUK — LG F2WR709S2W / F4WR7009SYW front-load washers.
 //!
 //! A complete Cotton cycle confirmed the Y_V8_Y___W.B32QEUK telemetry and core
-//! command layout, so this is that handler with fewer controls. Pause worked only
-//! while Remote Start was armed and the washer rejected every Start/resume; Delay
-//! End and the wash-option switches were not validated. Those entities are
-//! withdrawn from discovery and their commands are ignored.
+//! command layout, so this is that handler with fewer controls plus native
+//! `F0 25` download presets (`Small Load`, `Drain`, `Sleeve Hems and Collars`,
+//! `Baby Care`). Pause worked only while Remote Start was armed and the washer
+//! rejected every Start/resume; Delay End and the wash-option switches were not
+//! validated. Those entities are withdrawn from discovery and their commands
+//! are ignored.
 //!
-//! Port of upstream PR #265.
+//! Port of upstream PRs #265 and #397.
 
 use crate::device_trait::DeviceHandler;
 use crate::devices::y_v8_y___w_b32qeuk::{Device as V8, Extension};
+use crate::washer_common::{smart_course_name, SMART_COURSES};
 use rethink_core::{HaConnection, Metadata, Thinq2Device};
+use rethink_util::sync::Mutex;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 
@@ -28,16 +32,118 @@ const WITHHELD: &[(&str, &str)] = &[
     ("set_medic_rinse", "switch"),
 ];
 
-struct Withheld;
+// LG-app captures on the F4WR7009SYW, plus the Small Load variant read back after a power cycle.
+// [course, soil, spin, temperature, rinse, options, smart_course]
+const DOWNLOAD_PRESETS: &[(&str, [u8; 7])] = &[
+    ("Small Load", [0x0c, 3, 2, 2, 1, 0x01, 0x49]),
+    ("Small Load (30 °C)", [0x0c, 3, 2, 3, 1, 0x01, 0x49]),
+    ("Drain", [0x17, 0, 1, 0, 0, 0x00, 0x79]),
+    ("Sleeve Hems and Collars", [0x01, 3, 7, 6, 1, 0x40, 0x6b]),
+    ("Baby Care", [0x01, 3, 7, 6, 2, 0x50, 0x47]),
+];
 
-impl Extension for Withheld {
+struct VivaceExt {
+    download_preset: Mutex<&'static str>,
+}
+
+impl Default for VivaceExt {
+    fn default() -> Self {
+        Self {
+            download_preset: Mutex::new("Small Load"),
+        }
+    }
+}
+
+impl Extension for VivaceExt {
     fn components(&self, components: &mut Map<String, Value>) {
         for (key, platform) in WITHHELD {
             components.insert(key.to_string(), json!({ "platform": platform }));
         }
+        let smart_options: Vec<&str> = SMART_COURSES.iter().map(|(_, n)| *n).collect();
+        let preset_options: Vec<&str> = DOWNLOAD_PRESETS.iter().map(|(n, _)| *n).collect();
+        components.insert(
+            "stored_downloaded_course".into(),
+            json!({
+                "platform": "sensor",
+                "unique_id": "$deviceid-stored_downloaded_course",
+                "state_topic": "$this/stored_downloaded_course",
+                "name": "Stored downloaded program",
+                "device_class": "enum",
+                "options": smart_options,
+            }),
+        );
+        components.insert(
+            "set_download_preset".into(),
+            json!({
+                "platform": "select",
+                "unique_id": "$deviceid-set_download_preset",
+                "state_topic": "$this/set_download_preset",
+                "command_topic": "$this/set_download_preset/set",
+                "name": "Preset to download",
+                "options": preset_options,
+            }),
+        );
+        components.insert(
+            "download_preset".into(),
+            json!({
+                "platform": "button",
+                "unique_id": "$deviceid-download_preset",
+                "command_topic": "$this/download_preset/set",
+                "payload_press": "",
+                "name": "Download preset",
+                "icon": "mdi:download",
+            }),
+        );
     }
 
-    fn set_property(&self, _dev: &V8, prop: &str, _value: &str) -> bool {
+    fn process_state(&self, dev: &V8, s: &[u8]) {
+        let stored = s.get(25).copied().and_then(smart_course_name).unwrap_or("None");
+        dev.core()
+            .publish_property("stored_downloaded_course", stored.into());
+        let preset = *self.download_preset.lock();
+        dev.core()
+            .publish_property("set_download_preset", preset.into());
+    }
+
+    fn set_property(&self, dev: &V8, prop: &str, value: &str) -> bool {
+        if prop == "set_download_preset" {
+            if let Some(&(name, _)) = DOWNLOAD_PRESETS.iter().find(|(n, _)| *n == value) {
+                *self.download_preset.lock() = name;
+                dev.core().publish_property(prop, name.into());
+            }
+            return true;
+        }
+        if prop == "download_preset" {
+            let selected = *self.download_preset.lock();
+            if let Some(&(_, [course, soil, spin, temperature, rinse, options, smart_course])) =
+                DOWNLOAD_PRESETS.iter().find(|(n, _)| *n == selected)
+            {
+                // Writes the Download slot without starting a wash.
+                dev.core().send(&[
+                    0xf0,
+                    0x25,
+                    0x03,
+                    0x15, // length field from LG's WMDownload schema
+                    course,
+                    soil,
+                    spin,
+                    temperature,
+                    rinse,
+                    0,
+                    0,
+                    0,
+                    0,
+                    options,
+                    0,
+                    0,
+                    smart_course,
+                    0,
+                    0,
+                    0,
+                ]);
+            }
+            return true;
+        }
         WITHHELD.iter().any(|(key, _)| *key == prop)
     }
 }
@@ -47,7 +153,7 @@ pub fn create(
     thinq: Arc<dyn Thinq2Device>,
     meta: Metadata,
 ) -> Arc<dyn DeviceHandler> {
-    V8::with_extension(ha, thinq, meta, Withheld)
+    V8::with_extension(ha, thinq, meta, VivaceExt::default())
 }
 
 #[cfg(test)]
@@ -315,5 +421,97 @@ mod tests {
     #[test]
     fn registry_resolves() {
         assert!(crate::registry::t2_factory(MODEL_ID).is_some());
+    }
+
+    // Captured from an F4WR7009SYW during Allergy Care at 60 °C / 800 rpm (upstream PR #397).
+    const F4_DETECTING: &str = "AAFF200A0039002756000100EB0027000004022802282D0003050601000000804220000101002B006400000000000000000000000000DE62BB";
+    const F4_WASHING: &str = "AAFF200A003900275F000100EB0027000006021C021C2D0003050601000000804200000104002B006400000000000000000000000000DE49BB";
+    const F4_RINSING: &str = "AAFF200A0039003211000100EB00270000070036021C2D0003050001000000004200000606002B00640000000005EB000000000000007037BB";
+    const F4_SPINNING: &str = "AAFF200A00390035DC000100EB0027000008000A021C2D0000050000000000004200000607002B0064000003000635000000000000005DC4BB";
+    const F4_POSSIBLE_CYCLE_SUMMARY: &str = "AAFF200A003900368300010AE20027000004022802282D0003050601000000800220000601002B006400000000064100000000000000F154BB";
+    const F4_END_LOCKED: &str = "AAFF200A0039003685000100EB002700000A0000021C2D0000000000000000004000000608002B0064000003000641000000000000006885BB";
+    const F4_END_UNLOCKED: &str = "AAFF200A0039003686000100EB002700000A0000021C2D0000000000000000000000000608002B00640000030006410000000000000054F5BB";
+    const F4_FACTORY_DOWNLOAD_SELECTED: &str = "AAFF200A006000264E000100EC004E000001022602262D0003020601000000800000000400002B006400000500000000000000000000000001001300130E00030A0001000000000000000100642B0064000001000000000000000000006CC1BB";
+    const F4_FACTORY_DOWNLOAD_STORED: &str = "AAFF200A003900262E000100EB002700000103050305040003010401000000000000000200002B00640000020000000000000000000086B8BB";
+
+    #[test]
+    fn f4wr7009syw_decodes_allergy_care_and_stored_download_preset() {
+        let (ha, thinq, _) = make();
+
+        emit(&thinq, F4_DETECTING);
+        expect(&ha, "status", "Detecting");
+        expect(&ha, "remaining_time", "160");
+        expect(&ha, "temp", "60 °C");
+        expect(&ha, "spin", "800 rpm");
+        expect(&ha, "door_lock", "OFF");
+
+        emit(&thinq, F4_WASHING);
+        expect(&ha, "status", "Washing");
+        expect(&ha, "remaining_time", "148");
+        expect(&ha, "initial_time", "148");
+
+        emit(&thinq, F4_RINSING);
+        expect(&ha, "status", "Rinsing");
+        expect(&ha, "remaining_time", "54");
+        expect(&ha, "energy", "1515");
+        expect(&ha, "door_lock", "OFF");
+
+        emit(&thinq, F4_SPINNING);
+        expect(&ha, "status", "Spinning");
+        expect(&ha, "remaining_time", "10");
+        expect(&ha, "energy", "1589");
+
+        emit(&thinq, F4_POSSIBLE_CYCLE_SUMMARY);
+        expect(&ha, "status", "Spinning");
+        expect(&ha, "energy", "1589");
+
+        emit(&thinq, F4_END_LOCKED);
+        expect(&ha, "status", "End");
+        expect(&ha, "remaining_time", "0");
+        expect(&ha, "energy", "1601");
+        expect(&ha, "door_lock", "OFF");
+
+        emit(&thinq, F4_END_UNLOCKED);
+        expect(&ha, "status", "End");
+        expect(&ha, "energy", "1601");
+        expect(&ha, "door_lock", "ON");
+
+        emit(&thinq, F4_FACTORY_DOWNLOAD_SELECTED);
+        expect(&ha, "status", "Standby");
+        expect(&ha, "course", "Rinse + Spin");
+        expect(&ha, "smart_course", "Rinse + Spin");
+        expect(&ha, "temp", "Not selected");
+        expect(&ha, "spin", "1400 rpm");
+
+        emit(&thinq, F4_FACTORY_DOWNLOAD_STORED);
+        expect(&ha, "course", "Eco 40-60");
+        expect(&ha, "smart_course", "None");
+        expect(&ha, "stored_downloaded_course", "Rinse + Spin");
+    }
+
+    #[test]
+    fn stages_download_preset_and_sends_captured_f025_slot_write() {
+        let (ha, thinq, dev) = make();
+        for (name, packet) in [
+            ("Small Load", "AA18F02503150C03020201000000000100004900000018BB"),
+            ("Drain", "AA18F025031517000100000000000000000079000000D5BB"),
+            (
+                "Sleeve Hems and Collars",
+                "AA18F02503150103070601000000004000006B000000F9BB",
+            ),
+            ("Baby Care", "AA18F025031501030706020000000050000047000000CCBB"),
+            (
+                "Small Load (30 °C)",
+                "AA18F02503150C0302030100000000010000490000001BBB",
+            ),
+        ] {
+            let before = thinq.outbox().len();
+            dev.set_property("set_download_preset", name);
+            expect(&ha, "set_download_preset", name);
+            assert_eq!(thinq.outbox().len(), before);
+            dev.set_property("download_preset", "");
+            assert_eq!(thinq.outbox().len(), before + 1);
+            assert_eq!(hex_encode(&thinq.outbox()[before]), packet, "{name}");
+        }
     }
 }

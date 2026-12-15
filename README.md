@@ -94,7 +94,7 @@ An alias is the same handler, not a second implementation. Where one alias drops
 | ThinQ modelId | Sold as | This handler |
 | --- | --- | --- |
 | `Y_V8_Y___W.B32QEUK` | FSR7A04PG | Course and options. Run programme sends one `F0 26` frame. |
-| `Y_V8_Y___W.B_2QEUK` | F2WR709S2W | The `Y_V8_Y___W.B32QEUK` handler (power and `run_programme` stay writable); start, pause, Delay End, and the wash-option switches are withdrawn. |
+| `Y_V8_Y___W.B_2QEUK` | F2WR709S2W, F4WR7009SYW | The `Y_V8_Y___W.B32QEUK` handler (power and `run_programme` stay writable) plus native `F0 25` download presets and stored-program sensor; start, pause, Delay End, and the wash-option switches are withdrawn. |
 | `F_V7_Y___W.B_2QEUK`, `F_V8_Y___W.B_2QEUK`, `F_V__Y___W.B_2QEUK`, `F_V7_Y___W.B__QEUK`, `F_V__Y___W.B__QEUK`, `F_V3_Y___W.B_2QEUK` | F4WV508S2E, F4WV709P1E (32-byte F4WV909P2TE), TW4V9RW9W / F4WV9009P2W, F2V5PS0W, WV9-1609B, F82AV35WHS. All aliases of one handler. | Course, spin, temperature, power, start, and pause (plain, long-framed `0xEB`, and enveloped `0x20` status). A 32-byte record also gets remote start and Delay End. |
 | `F_VB_Y___W.B_2QEUK` | F4WV710ATR | The F_V8 record plus detergent and softener doses. Child lock is not exposed. |
 | `F_C__Y___W.A__QEUK`, `F_V7_Y___W.A__QEUK` | F4WV709P1, and WV5-1275W for the alias | 30-byte status (course, options, sleep, door lock), power/start/pause, and staged `F0 26` programme start. |
@@ -125,7 +125,7 @@ An alias is the same handler, not a second implementation. Where one alias drops
 | `FAFXU25006` | WM5800HVA | Read-only 72-byte status. |
 | `FAFXU22007` | WM6700HBA | 51-byte enveloped status, door/completion events, ezDispense telemetry, and serialized `F0 E5` / `F0 24` controls. |
 | `FATIU21019` | WM8980HVA | Read-only 48-byte enveloped status sharing `F3P3CYK2_` tables plus `Spin Only`, delay, options, energy, and AI DD. |
-| `T1789EFH_F`, `T1872EFHU_F` | WT7300CW, and WT7800CV for the alias | Course, options, power off, pause, and start from the marker-led record. Stale `0xE2` snapshots are ignored. |
+| `T1789EFH_F`, `T1872EFHU_F`, `T1872EFFSD_F` | WT7300CW, and WT7800CV / WT7800HVA for the aliases | Course, options, power off, pause, and start from the marker-led record. Stale `0xE2` snapshots are ignored. |
 | `T17A1EFHU_F` | WT7305CV / WT7305CW | Course (with panel defaults), delay (including `FF FF` resume), extra rinses, pause, power off, Start Tub Clean, Add Garment, initial time, tub-clean count, and cycle energy (enveloped and plain `20 EB`/`20 EC`). |
 | `TLTU7CBP` | WT7400CV | The `T1789EFH_F` handler with 29-byte enveloped status, Cold Wash, `hours*256+min` initial time, Remote Start gating, and soak/delay/smart-course start packets. |
 | `TLVE5BB` | WT21BWV6 | Read-only 50-byte status. |
@@ -205,7 +205,7 @@ An alias is the same handler, not a second implementation. Where one alias drops
 
 ### Not yet supported
 
-As of upstream master `d63025a1eea283568a486d63f59d1a28e1e56781` (fetched 2026-12-12) and the open-PR search `repo:anszom/rethink is:pr is:open` (106 PRs that day) on [anszom/rethink](https://github.com/anszom/rethink), every ThinQ `modelId` named by upstream master or open pull requests is registered in the tables above.
+As of upstream master `e1ebe57ee8e66b4444800fa752e3192f5832b930` (fetched 2026-12-15) and the open-PR search `repo:anszom/rethink is:pr is:open` (98 PRs that day) on [anszom/rethink](https://github.com/anszom/rethink), every ThinQ `modelId` named by upstream master or open pull requests is registered in the tables above.
 
 Unlisted appliances can still be used in **bridge mode** (no HA translation). For new devices or gaps, contribute **upstream**, not here.
 

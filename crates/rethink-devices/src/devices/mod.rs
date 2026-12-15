@@ -100,7 +100,7 @@ register_devices! {
         d0211 => { "D0211" | "D2211" },
         d2201 => { "D2201" },
         d30 => { "D30" | "D3210" },
-        t1789efh_f => { "T1789EFH_F" | "T1872EFHU_F" },
+        t1789efh_f => { "T1789EFH_F" | "T1872EFHU_F" | "T1872EFFSD_F" },
         t17a1efhu_f => { "T17A1EFHU_F" },
         tltu7cbp => { "TLTU7CBP" },
         rv13u6am8w_d_us_wifi => { "RV13U6AM8W_D_US_WIFI" | "RV13U7JS9W_D_US_WIFI" },
