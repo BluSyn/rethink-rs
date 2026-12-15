@@ -321,4 +321,18 @@ mod tests {
             "01010400000065020101077E447E877F903C4130"
         );
     }
+
+    #[test]
+    fn selecting_mode_while_off_powers_unit_on() {
+        let (ha, thinq, _dev) = make_ready();
+        // Turn unit off first.
+        thinq.emit_data(&hex_decode("000004000000A7020400027DC06B3E"));
+        thinq.reset_recorder();
+        ha.set_property(DEVICE_ID, "climate", "mode_command", "cool");
+        assert_eq!(thinq.outbox().len(), 1);
+        let payload = &thinq.outbox()[0];
+        let tlvs = rethink_util::tlv::parse(&payload[11..payload.len() - 2]);
+        assert!(tlvs.iter().any(|t| t.t == 0x1f7 && t.v == 1));
+        assert!(tlvs.iter().any(|t| t.t == 0x1f9 && t.v == 0));
+    }
 }

@@ -4,13 +4,16 @@
 
 use crate::ac_tables::{rac_air_temp, rac_pipe_temp};
 use crate::device_trait::DeviceHandler;
+use crate::timers::{ThreadTimers, Timers};
 use rethink_util::sync::Mutex;
+use rethink_util::tlv::Tlv;
 use rethink_core::device_base::{default_config, FieldDefinition, TlvDeviceCore};
 use rethink_core::ha::{DeviceDiscovery, HaConnection, PropertyValue};
 use rethink_core::metadata::Metadata;
 use rethink_core::thinq::Thinq2Device;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
+use std::time::Duration;
 
 type PowerModeChangeHook = Box<dyn Fn() + Send + Sync>;
 
@@ -125,6 +128,8 @@ struct Inner {
     remembered: std::collections::HashMap<String, String>,
     /// A second field reading a tag (Viraat shares 0x323 with Jet); fields_by_id holds one per tag.
     shared_tag_fields: std::collections::HashMap<u16, Arc<FieldDefinition>>,
+    /// Generation counter for cancelling pending Auto dry refresh queries.
+    auto_dry_refresh_gen: u64,
 }
 
 pub(crate) type ExtraFeaturesHook = Box<dyn Fn(&Arc<Device>, &mut DeviceDiscovery) + Send + Sync>;
@@ -134,6 +139,7 @@ pub struct Device {
     fan_modes: FanModes,
     has_jet_flag: bool,
     extra_features: Option<ExtraFeaturesHook>,
+    timers: Arc<dyn Timers>,
     inner: Mutex<Inner>,
 }
 
@@ -161,12 +167,33 @@ impl Device {
         has_jet_flag: bool,
         extra_features: Option<ExtraFeaturesHook>,
     ) -> Arc<Self> {
+        Self::with_options_and_timers(
+            ha,
+            thinq,
+            meta,
+            fan_modes,
+            has_jet_flag,
+            extra_features,
+            Arc::new(ThreadTimers),
+        )
+    }
+
+    fn with_options_and_timers(
+        ha: Arc<dyn HaConnection>,
+        thinq: Arc<dyn Thinq2Device>,
+        meta: Metadata,
+        fan_modes: FanModes,
+        has_jet_flag: bool,
+        extra_features: Option<ExtraFeaturesHook>,
+        timers: Arc<dyn Timers>,
+    ) -> Arc<Self> {
         let core = TlvDeviceCore::new(ha, thinq);
         let this = Arc::new(Self {
             core: core.clone(),
             fan_modes,
             has_jet_flag,
             extra_features,
+            timers,
             inner: Mutex::new(Inner {
                 meta,
                 initial_values_received: false,
@@ -186,6 +213,7 @@ impl Device {
                 features: Vec::new(),
                 remembered: std::collections::HashMap::new(),
                 shared_tag_fields: std::collections::HashMap::new(),
+                auto_dry_refresh_gen: 0,
             }),
         });
 
@@ -1059,7 +1087,63 @@ impl Device {
             self.core.add_field(&mut config, f, true);
             self.add_autodry_fan(&mut config);
         } else if self.has_cap_or_tag(0x2cc, 4, 0x20e) {
-            self.add_config_switch_field(&mut config, 0x20e, "autodry", "Auto dry", "mdi:hair-dryer");
+            // S3-M18KL1MA (0x4ab3 / 0x690457) accepts 0/1 writes to 0x20e but does not
+            // reliably push a notification afterward; wait for a 3 s refresh reply instead
+            // of updating cached state before the reply arrives.
+            if eeprom == 0x4ab3
+                && self.core.get_raw(0x2db) == Some(0x690457)
+                && matches!(self.core.get_raw(0x20e), Some(0 | 1))
+            {
+                config.components.insert(
+                    "autodry".into(),
+                    json!({
+                        "platform": "switch",
+                        "unique_id": "$deviceid-autodry",
+                        "name": "Auto dry",
+                        "icon": "mdi:hair-dryer",
+                        "entity_category": "config",
+                    }),
+                );
+                let this = self.clone();
+                let mut f = FieldDefinition::new("autodry", "").with_id(0x20e);
+                f.read_xform = Some(Box::new(|raw| {
+                    Some(if raw == 0 { "OFF".into() } else { "ON".into() })
+                }));
+                f.write_xform = Some(Box::new(|val| match val {
+                    "ON" => Some(1i64.into()),
+                    "OFF" => Some(0i64.into()),
+                    _ => None,
+                }));
+                f.write_callback = Some(Box::new(move |val| {
+                    this.core.send(&[1, 1, 2, 1, 1], &[Tlv::new(0x20e, val)]);
+                    let gen = {
+                        let mut inner = this.inner.lock();
+                        inner.auto_dry_refresh_gen = inner.auto_dry_refresh_gen.wrapping_add(1);
+                        inner.auto_dry_refresh_gen
+                    };
+                    let weak = Arc::downgrade(&this);
+                    this.timers.after(
+                        Duration::from_millis(3000),
+                        Box::new(move || {
+                            if let Some(dev) = weak.upgrade() {
+                                if dev.inner.lock().auto_dry_refresh_gen == gen {
+                                    dev.core.query();
+                                }
+                            }
+                        }),
+                    );
+                    false
+                }));
+                self.core.add_field(&mut config, f, true);
+            } else {
+                self.add_config_switch_field(
+                    &mut config,
+                    0x20e,
+                    "autodry",
+                    "Auto dry",
+                    "mdi:hair-dryer",
+                );
+            }
             config.components.insert(
                 "autodryremain".into(),
                 json!({
@@ -2191,6 +2275,9 @@ impl DeviceHandler for Device {
     }
     fn start(&self) {}
     fn drop_device(&self) {
+        let mut inner = self.inner.lock();
+        inner.auto_dry_refresh_gen = inner.auto_dry_refresh_gen.wrapping_add(1);
+        drop(inner);
         self.core.drop_device();
     }
     fn set_property(&self, prop: &str, value: &str) {
@@ -3268,5 +3355,95 @@ mod tests {
         assert!(tags.contains(&0x20f), "Air purify OFF re-assert kept");
         assert!(!tags.contains(&0x323), "should not re-assert Jet OFF");
         assert!(!tags.contains(&0x20d), "should not re-assert Energy saving OFF");
+    }
+
+    // S3-M18KL1MA, firmware 0x690457, EEPROM 0x4ab3 (upstream PR #402).
+    const S3_M18KL1MA_CAPS_HEX: &str = "000004000000870201516EB001B05077B0A0017CB85024B8903CB8D020B9103CBAD024BB103CB0C1B103B307B280B34FB480D3C0B4C7B582B541B543B6A04AB3B6F0690457B701B740BC40BD00BD4FB5C0B61024B642B5C1B6102EB642B5C2B6102EB642B5C4B61028B642B5C5B6102EB642B5C6B6102CB6426778";
+    const S3_M18KL1MA_VALUES_HEX: &str = "000004000000870204547D7E447DC17E827F502D7F9028C85064C881C8C08340838183C1868086C0870087C18F80894088408A10138A50588A8F8CA001368CD04CACE00189CA00D540D580C900CAD0A71E9054CB40CB9012CBCFCC1035CC905B8B40BF40BFC0BFA001F5C000BE50A6BE90A7CC50546241BED055C340C0C0C380CCC0CD00CD4090005E51";
+
+    #[test]
+    fn s3_m18kl1ma_autodry_waits_for_feedback_and_refreshes_after_3s() {
+        let ha = MockHaConnection::new();
+        let meta = Metadata::new("RAC_056905_WW", "RAC_056905_WW", "1.0");
+        let thinq = MockThinq2Device::new(DEVICE_ID, meta.clone());
+        let timers = Arc::new(crate::test_support::ManualTimers::default());
+        let dev = Device::with_options_and_timers(
+            ha.clone(),
+            thinq.clone(),
+            meta,
+            FAN_MODES,
+            true,
+            None,
+            timers.clone(),
+        );
+        let d = dev.clone();
+        ha.on_set_property(move |id, prop, val| {
+            if id == DEVICE_ID {
+                d.set_property(prop, val);
+            }
+        });
+        thinq.emit_data(&hex_decode(S3_M18KL1MA_CAPS_HEX));
+        thinq.emit_data(&hex_decode(S3_M18KL1MA_VALUES_HEX));
+        thinq.emit_data(&hex_decode(S3_M18KL1MA_VALUES_HEX));
+        thinq.reset_recorder();
+
+        let comps = ha.device(DEVICE_ID).unwrap().config.unwrap().components;
+        assert_eq!(comps["autodry"]["platform"], "switch");
+        assert!(comps["autodry"].get("optimistic").is_none());
+        assert_eq!(ha.get_property(DEVICE_ID, "autodry", "state"), Some("ON".into()));
+
+        // Invalid payload sends nothing.
+        ha.set_property(DEVICE_ID, "autodry", "command", "invalid");
+        assert!(thinq.outbox().is_empty());
+
+        // OFF sends 0x20e=0 without overwriting state before feedback, then queries after 3 s.
+        ha.set_property(DEVICE_ID, "autodry", "command", "OFF");
+        assert_eq!(thinq.outbox().len(), 1);
+        assert_eq!(hex_encode(&thinq.outbox()[0]), WRITE_AUTODRY_OFF_HEX);
+        assert_eq!(ha.get_property(DEVICE_ID, "autodry", "state"), Some("ON".into()));
+        timers.tick(3000);
+        assert_eq!(thinq.outbox().len(), 2);
+        assert_eq!(hex_encode(&thinq.outbox()[1]), "01010400000065020201027D425A6E");
+
+        // Reply updates state to OFF.
+        thinq.emit_data(&notify(&[(0x20e, 0)]));
+        assert_eq!(ha.get_property(DEVICE_ID, "autodry", "state"), Some("OFF".into()));
+
+        // ON sends 0x20e=1; dropping cancels the pending 3 s refresh.
+        thinq.reset_recorder();
+        ha.set_property(DEVICE_ID, "autodry", "command", "ON");
+        assert_eq!(thinq.outbox().len(), 1);
+        assert_eq!(hex_encode(&thinq.outbox()[0]), WRITE_AUTODRY_ON_HEX);
+        thinq.emit_data(&hex_decode(S3_M18KL1MA_VALUES_HEX));
+        assert_eq!(ha.get_property(DEVICE_ID, "autodry", "state"), Some("ON".into()));
+
+        dev.drop_device();
+        timers.tick(3000);
+        assert_eq!(thinq.outbox().len(), 1);
+    }
+
+    #[test]
+    fn s3_m18kl1ma_keeps_autodry_on_when_drying_cycle_ends() {
+        let (ha, thinq, dev) = make_device();
+        thinq.emit_data(&hex_decode(S3_M18KL1MA_CAPS_HEX));
+        thinq.emit_data(&hex_decode(S3_M18KL1MA_VALUES_HEX));
+        thinq.emit_data(&hex_decode(S3_M18KL1MA_VALUES_HEX));
+        // Notifications at power-off and at the end of the drying cycle.
+        thinq.emit_data(&hex_decode(
+            "000004000000870204BA147DC083818950648CA002CF8CD047BF6005C76240604C",
+        ));
+        assert_eq!(
+            ha.get_property(DEVICE_ID, "autodryremain", "state"),
+            Some(PropertyValue::Int(100))
+        );
+        thinq.emit_data(&hex_decode(
+            "0000040000008702044E0A83C08940BF600156BEC0CD0D",
+        ));
+        assert_eq!(
+            ha.get_property(DEVICE_ID, "autodryremain", "state"),
+            Some(PropertyValue::Int(0))
+        );
+        assert_eq!(ha.get_property(DEVICE_ID, "autodry", "state"), Some("ON".into()));
+        dev.drop_device();
     }
 }
