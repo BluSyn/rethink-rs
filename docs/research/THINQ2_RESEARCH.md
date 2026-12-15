@@ -68,7 +68,7 @@ Management UI shows **name + code** (e.g. `A/C (401)`). Map lives in `html/panel
 | 202 | Dryer | `RV13*`, `RH10V9_CH`, `RC90*` |
 | 203 | Styler | `ST_B_E4H01Y_APL`, `S5MPC` |
 | 204 | Dishwasher | `D0211`, `N17`, `N02`, `H11` |
-| 221/222/223 | WashTower | `WTL_FXU_BDV_NA_01`, `FAKPK21021`, `BDH_D39301_KR` |
+| 221/222/223 | WashTower (Washer / Dryer / Combo) | `WTL_FXU_BDV_NA_01`, `FAKPK21021`, `BDH_D39301_KR` |
 | 301 | Oven / Range | `WFV474PGV`, `WLSI_633_`, `WLREL6323S` |
 | 302 | Microwave | `WMVEM1825`, `WMVEL2137`, `WMHES1738` |
 | 303 | Cooktop | |
@@ -77,9 +77,14 @@ Management UI shows **name + code** (e.g. `A/C (401)`). Map lives in `html/panel
 | 402 | Air Purifier | `AIR_910604_WW` |
 | 403 | Dehumidifier | `DHUM_*` |
 | 404 | Humidifier | `HUM_056905_WW` |
+| 405 | Fan | |
 | 406 | Water heater | `WHT_056905_WW` |
+| 410 | Air Purifier Fan | |
 | 501 | Robot Vacuum | |
 | 504 | Vacuum | `HWWA9K_F2`, `HWWA9S_F2U` |
+| 701 | TV | |
+| 801 | Boiler | |
+| 901 | Speaker | |
 
 ## Adding support
 
