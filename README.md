@@ -78,10 +78,12 @@ An alias is the same handler, not a second implementation. Where one alias drops
 | `2REF12EJDD__2` | LRFDS3006D | 18-byte status with model-JSON temperature maps, Ice Plus, Smart Grid, Sabbath Mode, door, and water/fresh-air filter health. |
 | `2REFT1DIC4P_U` | GF-V700BSLC | Setpoints, express freeze, and Craft Ice. |
 | `2REFTBDII4P_U` | GF-L500MBL | Setpoints. A temperature write also sets the unit byte. |
+| `2REFTADBN3__U` | GF-B505PL | Read-only 65-byte status: door, fridge and freezer setpoints, and Express Freeze. |
 | `2RES1VE41PFA2` | T20_VS4M side-by-side | Setpoints, express freeze, Sabbath mode, water filter health, and per-door `10 A8` events. |
 | `2RES1VE61NFA2` | GSJV70PZTE | Fridge and freezer setpoints, express cool, and express freeze. |
-| `2RES2VE61NFA2` | GS-L6104EV | Read-only 95-byte status: setpoints, door, summed 15-minute energy, and door usage totals. |
+| `2RES2VE61NFA2` | GS-L6104EV | 95-byte status and 118-byte `F0 17` setpoint writes: fridge and freezer setpoints, door, summed 15-minute energy, and door usage totals. |
 | `2RES1VE61PFA2` | GC-L257SLP | Setpoints, express cool, express freeze, Smart Learner, water filter status, and per-door `10 A8` events. |
+| `2RES1VE61PFC2` | Side-by-Side Refrigerator (Door-in-Door, Craft Ice) | The `2RES1VE61PFA2` handler plus Craft Ice mode (`select`), display lock, and fresh air filter health. |
 | `2REB1GLVB1__2` | GA-B509CMUM / GBB62PZ5CN1 | Setpoints, express cool, express freeze, and eco friendly. |
 | `2REBGLUB_2P__` | GBBSJ2CCEP | Setpoints, Super Cool, Vacation, Fresh Converter, door counts, energy, and night view. |
 | `2REBGLUBD1P_A` | GBBSJ11ESW | Setpoints, Super Freeze, Vacation, and Super Cool. Only the fridge door is reported. |

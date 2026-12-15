@@ -20,6 +20,25 @@ use std::sync::Arc;
 const STATUS_LENGTH: usize = 27;
 const COMMAND_LENGTH: usize = 41;
 const COMMAND_FIXED_OFFSETS: &[usize] = &[21, 22, 23, 26, 31];
+const FRESH_AIR_REPLACE: u8 = 4;
+
+fn craft_ice_name(code: u8) -> &'static str {
+    match code {
+        0 => "Off",
+        1 => "3 balls",
+        2 => "6 balls",
+        _ => "None",
+    }
+}
+
+fn craft_ice_code(name: &str) -> Option<u8> {
+    match name {
+        "Off" => Some(0),
+        "3 balls" => Some(1),
+        "6 balls" => Some(2),
+        _ => None,
+    }
+}
 
 fn door_compartment(code: u8) -> Option<&'static str> {
     match code {
@@ -37,10 +56,10 @@ fn water_filter_status(months: u8) -> &'static str {
     }
 }
 
-fn components(unit: TemperatureUnit) -> HashMap<String, Value> {
+fn components(unit: TemperatureUnit, pfc2: bool) -> HashMap<String, Value> {
     let (uom, f_min, f_max) = fridge_range(unit);
     let (_, z_min, z_max) = freezer_range(unit);
-    [
+    let mut map: HashMap<String, Value> = [
         ("fridge_setpoint", json!({"platform":"number","device_class":"temperature","unique_id":"$deviceid-fridge_setpoint","state_topic":"$this/fridge_setpoint","command_topic":"$this/fridge_setpoint/set","name":"Fridge temperature","unit_of_measurement":uom,"min":f_min,"max":f_max})),
         ("express_cool", json!({"platform":"switch","unique_id":"$deviceid-express_cool","state_topic":"$this/express_cool","command_topic":"$this/express_cool/set","icon":"mdi:snowflake-variant","name":"Express Cool"})),
         ("freezer_setpoint", json!({"platform":"number","device_class":"temperature","unique_id":"$deviceid-freezer_setpoint","state_topic":"$this/freezer_setpoint","command_topic":"$this/freezer_setpoint/set","name":"Freezer temperature","unit_of_measurement":uom,"min":z_min,"max":z_max})),
@@ -54,12 +73,19 @@ fn components(unit: TemperatureUnit) -> HashMap<String, Value> {
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))
-    .collect()
+    .collect();
+    if pfc2 {
+        map.insert("craft_ice_mode".into(), json!({"platform":"select","icon":"mdi:snowflake-variant","unique_id":"$deviceid-craft_ice_mode","state_topic":"$this/craft_ice_mode","command_topic":"$this/craft_ice_mode/set","name":"Craft ice","options":["Off","3 balls","6 balls"]}));
+        map.insert("display_lock".into(), json!({"platform":"binary_sensor","device_class":"lock","entity_category":"diagnostic","unique_id":"$deviceid-display_lock","state_topic":"$this/display_lock","name":"Display lock"}));
+        map.insert("fresh_air_filter_replace".into(), json!({"platform":"binary_sensor","device_class":"problem","entity_category":"diagnostic","icon":"mdi:air-filter","unique_id":"$deviceid-fresh_air_filter_replace","state_topic":"$this/fresh_air_filter_replace","name":"Fresh air filter health"}));
+    }
+    map
 }
 
 pub struct Device {
     core: Arc<AabbDeviceCore>,
     meta: Metadata,
+    pfc2: bool,
     unit: Mutex<Option<TemperatureUnit>>,
     configured: Mutex<bool>,
 }
@@ -70,12 +96,22 @@ impl Device {
         thinq: Arc<dyn Thinq2Device>,
         meta: Metadata,
     ) -> Arc<Self> {
+        Self::with_pfc2(ha, thinq, meta, false)
+    }
+
+    pub(crate) fn with_pfc2(
+        ha: Arc<dyn HaConnection>,
+        thinq: Arc<dyn Thinq2Device>,
+        meta: Metadata,
+        pfc2: bool,
+    ) -> Arc<Self> {
         let core = AabbDeviceCore::with_auto_ack(ha, thinq.clone(), true);
         core.publish_property("fridge_door", "None".into());
         core.publish_property("freezer_door", "None".into());
         let this = Arc::new(Self {
             core: core.clone(),
             meta,
+            pfc2,
             unit: Mutex::new(None),
             configured: Mutex::new(false),
         });
@@ -97,7 +133,7 @@ impl Device {
             *cur = Some(unit);
         }
         let mut config = default_config(&self.meta, Some(json!({"name": "LG Fridge"})));
-        config.components = components(unit);
+        config.components = components(unit, self.pfc2);
         self.core.set_config(config);
         *self.configured.lock() = true;
     }
@@ -210,6 +246,18 @@ impl Device {
         );
         self.core
             .publish_property("water_filter_status", water_filter_status(months).into());
+        if self.pfc2 {
+            self.core.publish_property(
+                "craft_ice_mode",
+                craft_ice_name(status_get(&s, "craftIce")).into(),
+            );
+            self.core
+                .publish_on_off("display_lock", status_get(&s, "displayLock") == 2);
+            self.core.publish_on_off(
+                "fresh_air_filter_replace",
+                status_get(&s, "freshAirFilter") == FRESH_AIR_REPLACE,
+            );
+        }
     }
 
     fn send_setting(&self, fields: &[(&'static str, u8)]) {
@@ -239,6 +287,12 @@ impl DeviceHandler for Device {
         self.core.drop_device();
     }
     fn set_property(&self, prop: &str, value: &str) {
+        if self.pfc2 && prop == "craft_ice_mode" {
+            if let Some(code) = craft_ice_code(value) {
+                self.send_setting(&[("craftIce", code)]);
+            }
+            return;
+        }
         match prop {
             "express_cool" if value == "ON" || value == "OFF" => {
                 self.send_setting(&[("expressCool", u8::from(value == "ON"))]);

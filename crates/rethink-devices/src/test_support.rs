@@ -15,7 +15,7 @@ pub fn meta(model_id: &str) -> Metadata {
     Metadata::new(model_id, model_id, "1.0")
 }
 
-pub fn make_t2<D>(
+pub fn make_t2<D: ?Sized>(
     model_id: &str,
     new: impl Fn(Arc<dyn HaConnection>, Arc<dyn Thinq2Device>, Metadata) -> Arc<D>,
 ) -> (Arc<MockHaConnection>, Arc<MockThinq2Device>, Arc<D>) {
@@ -28,7 +28,7 @@ pub fn make_t2<D>(
     (ha, thinq, dev)
 }
 
-pub fn make_t1<D>(
+pub fn make_t1<D: ?Sized>(
     model_id: &str,
     new: impl Fn(Arc<dyn HaConnection>, Arc<dyn Thinq1Device>, Metadata) -> Arc<D>,
 ) -> (Arc<MockHaConnection>, Arc<MockThinq1Device>, Arc<D>) {
